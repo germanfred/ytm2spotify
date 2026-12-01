@@ -1,5 +1,7 @@
 # ytm2spotify
 
+[![Tests](https://github.com/germanfred/ytm2spotify/actions/workflows/tests.yml/badge.svg)](https://github.com/germanfred/ytm2spotify/actions/workflows/tests.yml)
+
 **Copy your YouTube Music playlists to Spotify from the command line, with Claude helping to find the right songs.**
 
 Moving playlists between services usually goes wrong on the messy titles. YouTube is full of entries like `Coldplay - Yellow (Official Video) [4K]` or `yellow - coldplay live at glasto 2016`, and a plain search either finds nothing or finds the wrong version. ytm2spotify tidies those titles with Claude Haiku, scores every Spotify candidate on title, artist, duration and version, and asks Claude to settle the close calls. Anything it can't place goes into a report, so you can fix the stragglers by hand.
@@ -32,6 +34,8 @@ See what needs attention: ytm2spotify report
 - **Safe to re-run.** Each song is looked up once and cached, however many playlists it appears in. Re-converting adds only new songs.
 - **Resumes after interruptions.** Rate limits, a dropped connection or Ctrl+C lose nothing. Run the same command again and it carries on.
 - **Dry runs and reports.** Preview the matches before touching Spotify, then export the problem songs as CSV.
+- **Review the near misses.** `review` steps through songs that didn't match and asks about each best guess, including medleys found as separate songs. Approved songs go in their original place.
+- **Skips the non-music.** Playlists of talks and tutorials are spotted and left out of `--all`.
 
 ## What you need
 
@@ -175,6 +179,12 @@ Song titles and artists are sent to Anthropic's API for matching. Nothing else a
 | `list` starts failing with an authentication error | Your YouTube Music session has expired. Run `ytm2spotify setup youtube` |
 | The run stops with a rate-limit message | Wait for the time shown, then run the same command again |
 | Lots of songs need attention | Add an API key with `ytm2spotify setup ai`, then run `convert --retry-unmatched` |
+
+## Roadmap
+
+- **v1.1:** a choice of AI provider. As well as Claude, support any OpenAI-compatible API, which covers ChatGPT, Gemini and local models through Ollama.
+
+See [CHANGELOG.md](CHANGELOG.md) for what's in each release.
 
 ## Development
 
