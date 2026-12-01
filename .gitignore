@@ -1,0 +1,28 @@
+# Python build and test output
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+
+# Virtual environments
+.venv/
+venv/
+
+# Secrets and personal data - never commit these
+.env
+.env.*
+*.sqlite
+*.sqlite-journal
+spotify_token.json
+ytmusic_auth.json
+browser.json
+oauth.json
+*.csv
+
+# Local tool settings
+.claude/settings.local.json
+.DS_Store
+.idea/
+.vscode/

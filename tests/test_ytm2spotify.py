@@ -1,0 +1,421 @@
+"""Tests with fake YouTube Music, Spotify and AI - no network needed.
+
+Run with:  python -m pytest
+"""
+from __future__ import annotations
+
+import json
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from ytm2spotify import cli, config
+from ytm2spotify.ai import AIHelper, CleanTitle, extract_json
+from ytm2spotify.matcher import Matcher, norm, rules_clean, score
+from ytm2spotify.spotify import RateLimited, SpotifyClient, SpotifyTrack
+from ytm2spotify.store import Store
+from ytm2spotify.youtube import (LIKED_MUSIC, OFFICIAL_AUDIO, OFFICIAL_VIDEO, YTPlaylist,
+                                 YTTrack, parse_playlist_ref, track_from_ytm)
+
+
+# Small pieces -------------------------------------------------------------
+
+def test_parse_playlist_ref():
+    assert parse_playlist_ref("https://music.youtube.com/playlist?list=PLabc123def456ghi") == "PLabc123def456ghi"
+    assert parse_playlist_ref("music.youtube.com/playlist?list=PLabc123def456ghi&si=x") == "PLabc123def456ghi"
+    assert parse_playlist_ref("https://music.youtube.com/browse/VLPLabc123def456ghi") == "PLabc123def456ghi"
+    assert parse_playlist_ref("PLabc123def456ghi") == "PLabc123def456ghi"
+    assert parse_playlist_ref("LM") == LIKED_MUSIC
+    assert parse_playlist_ref("Sunday Drive") is None
+
+
+def test_parse_selection():
+    assert cli.parse_selection("all", 4) == [0, 1, 2, 3]
+    assert cli.parse_selection("1,3-4", 4) == [0, 2, 3]
+    assert cli.parse_selection("none", 4) == []
+    with pytest.raises(ValueError):
+        cli.parse_selection("9", 4)
+
+
+def test_resolve_playlist_by_name():
+    lib = [YTPlaylist("PL1aaaaaaaaaaaa", "Sunday Drive"), YTPlaylist("PL2aaaaaaaaaaaa", "Gym"),
+           YTPlaylist("PL3aaaaaaaaaaaa", "Gym Extra")]
+    assert cli.resolve_playlist("sunday", lib).id == "PL1aaaaaaaaaaaa"
+    assert cli.resolve_playlist("Gym", lib).id == "PL2aaaaaaaaaaaa"     # exact beats partial
+    with pytest.raises(cli.UserError):
+        cli.resolve_playlist("nothing like it", lib)
+    lib.append(YTPlaylist("PL4aaaaaaaaaaaa", "Gym"))
+    with pytest.raises(cli.UserError):
+        cli.resolve_playlist("Gym", lib)
+
+
+def test_track_from_ytm():
+    t = track_from_ytm({"videoId": "abc", "title": "Yellow", "artists": [{"name": "Coldplay"}],
+                        "album": {"name": "Parachutes"}, "duration_seconds": 269,
+                        "videoType": OFFICIAL_AUDIO})
+    assert t.artist == "Coldplay" and t.is_clean and t.duration_s == 269
+
+
+def test_norm_keeps_real_words():
+    assert norm("With or Without You") == "with or without you"
+    assert norm("Video Killed the Radio Star") == "video killed the radio star"
+    assert norm("Lose Control (feat. Missy)") .startswith("lose control")
+
+
+def test_rules_clean_music_video():
+    t = YTTrack("v1", "Coldplay - Yellow (Official Video) [4K]", ["ColdplayVEVO"],
+                duration_s=280, video_type=OFFICIAL_VIDEO)
+    c = rules_clean(t)
+    assert c.artist == "Coldplay" and c.title == "Yellow" and c.version == "original"
+
+
+def test_rules_clean_keeps_live():
+    t = YTTrack("v2", "Oasis - Wonderwall (Live at Knebworth)", ["Oasis"], video_type=OFFICIAL_VIDEO)
+    c = rules_clean(t)
+    assert "live" in c.title.lower() and c.version == "live"
+
+
+def test_score_prefers_studio_over_live():
+    yt = YTTrack("v", "Wonderwall", ["Oasis"], album="(What's the Story)", duration_s=258,
+                 video_type=OFFICIAL_AUDIO)
+    clean = rules_clean(yt)
+    studio = SpotifyTrack("spotify:track:1", "Wonderwall - Remastered", ["Oasis"], "Morning Glory", 258)
+    live = SpotifyTrack("spotify:track:2", "Wonderwall - Live", ["Oasis"], "Live", 270)
+    cover = SpotifyTrack("spotify:track:3", "Wonderwall", ["Ryan Adams"], "Love Is Hell", 230)
+    s_studio, s_live, s_cover = (score(clean, yt, x) for x in (studio, live, cover))
+    assert s_studio >= 0.9
+    assert s_studio > s_live and s_studio > s_cover
+
+
+def test_extract_json():
+    assert extract_json('```json\n{"a": 1}\n```') == {"a": 1}
+    assert extract_json('Sure! [{"i": 0}] hope that helps') == [{"i": 0}]
+
+
+# Fakes --------------------------------------------------------------------
+
+CATALOGUE = [
+    SpotifyTrack("spotify:track:yellow", "Yellow", ["Coldplay"], "Parachutes", 269),
+    SpotifyTrack("spotify:track:yellow-live", "Yellow - Live in Buenos Aires", ["Coldplay"], "Live", 300),
+    SpotifyTrack("spotify:track:wonderwall", "Wonderwall - Remastered", ["Oasis"], "Morning Glory", 258),
+    SpotifyTrack("spotify:track:hey", "Hey Jude - Remastered 2015", ["The Beatles"], "1", 431),
+    SpotifyTrack("spotify:track:mrb", "Mr. Brightside", ["The Killers"], "Hot Fuss", 222),
+    SpotifyTrack("spotify:track:new", "Dancing Queen", ["ABBA"], "Arrival", 231),
+]
+
+
+class FakeSpotify:
+    def __init__(self, rate_limit_after: int | None = None):
+        self.playlists: dict[str, list[str]] = {}
+        self.library: list[str] = []
+        self.searches = 0
+        self.rate_limit_after = rate_limit_after
+        self.adds = 0
+
+    def search_tracks(self, query, limit=10):
+        self.searches += 1
+        words = [w for w in norm(query.replace("track:", " ").replace("artist:", " ")).split() if len(w) > 2]
+        hits = [t for t in CATALOGUE
+                if sum(w in norm(f"{t.name} {t.artist}") for w in words) >= max(1, len(words) // 2)]
+        return hits[:limit]
+
+    def create_playlist(self, name, description="", public=False):
+        pid = f"sp{len(self.playlists) + 1}"
+        self.playlists[pid] = []
+        self.names = getattr(self, "names", {})
+        self.names[pid] = name
+        return pid
+
+    def my_playlist_ids(self):
+        return set(self.playlists)
+
+    def add_to_playlist(self, pid, uris, on_batch=None):
+        for i in range(0, len(uris), 2):          # tiny batches to exercise resume
+            if self.rate_limit_after is not None and self.adds >= self.rate_limit_after:
+                raise RateLimited(600)
+            batch = uris[i:i + 2]
+            self.playlists[pid].extend(batch)
+            self.adds += 1
+            if on_batch:
+                on_batch(batch)
+
+    def save_to_library(self, uris, on_batch=None):
+        self.library.extend(uris)
+        if on_batch:
+            on_batch(uris)
+
+
+class FakeYT:
+    def __init__(self, playlists: dict[str, tuple[str, list[YTTrack]]]):
+        self.data = playlists
+
+    def playlists(self):
+        return [YTPlaylist(pid, title, len(tracks)) for pid, (title, tracks) in self.data.items()]
+
+    def playlist(self, pid):
+        title, tracks = self.data[pid]
+        return YTPlaylist(pid, title, len(tracks)), list(tracks)
+
+
+class FakeAnthropic:
+    """Pretends to be the Anthropic client. Cleans titles and judges candidates."""
+
+    def __init__(self):
+        self.messages = self
+        self.models_used = []
+
+    def create(self, model, max_tokens, system, messages):
+        self.models_used.append(model)
+        payload = json.loads(messages[0]["content"])
+        if isinstance(payload, list):                       # title clean-up
+            out = []
+            for item in payload:
+                title = item["title"]
+                if "Podcast" in title:
+                    out.append({"i": item["i"], "artist": "", "title": title,
+                                "version": "other", "is_music": False})
+                    continue
+                artist, _, song = title.partition(" - ")
+                song = song.split(" (")[0].split(" [")[0]
+                out.append({"i": item["i"], "artist": artist, "title": song,
+                            "version": "original", "is_music": True})
+            text = json.dumps(out)
+        else:                                               # judge
+            want = payload["youtube_track"]["cleaned"]["title"].lower()
+            artist = payload["youtube_track"]["cleaned"]["artist"].lower()
+            choice = None
+            for c in payload["spotify_candidates"]:
+                if (c["name"].lower().startswith(want) and "live" not in c["name"].lower()
+                        and artist in c["artists"].lower()):
+                    choice = c["number"]
+                    break
+            conf = 0.9 if choice else 0.2
+            text = json.dumps({"choice": choice, "confidence": conf, "reason": "test"})
+        return SimpleNamespace(content=[SimpleNamespace(type="text", text=text)],
+                               usage=SimpleNamespace(input_tokens=10, output_tokens=5))
+
+
+def make_tracks():
+    return [
+        YTTrack("y1", "Yellow", ["Coldplay"], "Parachutes", 269, OFFICIAL_AUDIO),
+        YTTrack("y2", "Oasis - Wonderwall (Official Video)", ["OasisVEVO"], "", 290, OFFICIAL_VIDEO),
+        YTTrack("y3", "The Beatles - Hey Jude [HD]", ["Some Fan"], "", 431, "MUSIC_VIDEO_TYPE_UGC"),
+        YTTrack("y4", "Mystery Band - Song Nobody Has", ["Mystery Band"], "", 200, "MUSIC_VIDEO_TYPE_UGC"),
+        YTTrack("y5", "Weekly Podcast Ep 4", ["Pod People"], "", 3600, "MUSIC_VIDEO_TYPE_UGC"),
+        YTTrack("y1", "Yellow", ["Coldplay"], "Parachutes", 269, OFFICIAL_AUDIO),   # duplicate
+    ]
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    monkeypatch.setenv("YTM2SPOTIFY_HOME", str(tmp_path))
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    config.save({"spotify_client_id": "x"})
+    sp = FakeSpotify()
+    yt = FakeYT({
+        "PLroad000000000": ("Road Trip", make_tracks()),
+        "PLgym0000000000": ("Gym", [YTTrack("g1", "Mr. Brightside", ["The Killers"], "Hot Fuss", 222, OFFICIAL_AUDIO),
+                                    YTTrack("y1", "Yellow", ["Coldplay"], "Parachutes", 269, OFFICIAL_AUDIO)]),
+        LIKED_MUSIC: ("Liked Music", [YTTrack("l1", "Yellow", ["Coldplay"], "Parachutes", 269, OFFICIAL_AUDIO)]),
+    })
+    fake_ai_client = FakeAnthropic()
+    state = SimpleNamespace(sp=sp, yt=yt, ai_client=fake_ai_client, use_ai=True)
+
+    monkeypatch.setattr(cli, "get_spotify", lambda cfg, required=True: state.sp)
+    monkeypatch.setattr(cli, "get_youtube", lambda cfg: state.yt)
+
+    def fake_get_ai(cfg, args):
+        if args.no_ai or not state.use_ai:
+            return None
+        return AIHelper(client=state.ai_client, model="claude-haiku-5-5",
+                        escalation_model="claude-sonnet-5-5" if args.escalate else None)
+    monkeypatch.setattr(cli, "get_ai", fake_get_ai)
+    return state
+
+
+# End to end -----------------------------------------------------------------
+
+def test_convert_single_with_ai(env, capsys):
+    assert cli.main(["convert", "road"]) == 0
+    out = capsys.readouterr().out
+    (pid, uris), = env.sp.playlists.items()
+    assert env.sp.names[pid] == "Road Trip"
+    assert uris == ["spotify:track:yellow", "spotify:track:wonderwall", "spotify:track:hey"]
+    assert "4 matched, 1 need attention, 1 skipped" in out   # the duplicate counts twice
+    assert "ytm2spotify report" in out
+
+
+def test_rerun_adds_only_new_songs_and_reuses_cache(env, capsys):
+    cli.main(["convert", "Road Trip"])
+    searches = env.sp.searches
+    env.yt.data["PLroad000000000"][1].append(
+        YTTrack("y9", "Dancing Queen", ["ABBA"], "Arrival", 231, OFFICIAL_AUDIO))
+    cli.main(["convert", "Road Trip"])
+    out = capsys.readouterr().out
+    assert len(env.sp.playlists) == 1
+    assert list(env.sp.playlists.values())[0][-1] == "spotify:track:new"
+    assert "Adding 1 new songs" in out
+    assert env.sp.searches - searches <= 2           # only the new song was searched
+
+
+def test_deleted_spotify_playlist_is_recreated(env, capsys):
+    cli.main(["convert", "Gym"])
+    env.sp.playlists.clear()
+    cli.main(["convert", "Gym"])
+    assert "deleted - creating a new one" in capsys.readouterr().out
+    assert len(env.sp.playlists) == 1
+
+
+def test_all_with_picker(env, monkeypatch, capsys):
+    monkeypatch.setattr("builtins.input", lambda prompt="": "2")
+    cli.main(["convert", "--all"])
+    out = capsys.readouterr().out
+    assert "Liked Music" not in out.split("Which ones?")[0]     # excluded without --include-liked
+    assert len(env.sp.playlists) == 1 and "Gym" in env.sp.names.values()
+
+
+def test_all_yes_include_liked_to_library(env):
+    assert cli.main(["convert", "--all", "--yes", "--include-liked", "--liked-to-library"]) == 0
+    assert env.sp.library == ["spotify:track:yellow"]
+    assert len(env.sp.playlists) == 2
+
+
+def test_dry_run_changes_nothing(env, capsys):
+    cli.main(["convert", "Road Trip", "--dry-run"])
+    assert env.sp.playlists == {}
+    assert "Dry run" in capsys.readouterr().out
+
+
+def test_rate_limit_then_resume(env, capsys):
+    env.sp.rate_limit_after = 1                      # first batch of 2 lands, then 429
+    assert cli.main(["convert", "Road Trip"]) == cli.EXIT_RATE_LIMITED
+    assert "carry on where it stopped" in capsys.readouterr().out
+    (pid, uris), = env.sp.playlists.items()
+    assert len(uris) == 2
+    env.sp.rate_limit_after = None
+    assert cli.main(["convert", "Road Trip"]) == 0
+    assert env.sp.playlists[pid] == ["spotify:track:yellow", "spotify:track:wonderwall",
+                                     "spotify:track:hey"]
+
+
+def test_no_ai_mode(env, capsys):
+    assert cli.main(["convert", "Road Trip", "--no-ai"]) == 0
+    out = capsys.readouterr().out
+    assert "AI matching is off" in out
+    assert env.ai_client.models_used == []
+
+
+def test_retry_unmatched_and_escalate(env, capsys):
+    env.yt.data["PLroad000000000"][1].append(
+        YTTrack("y8", "Ghost Act - Wonderwall (Cover)", ["Ghost Act"], "", 240, "MUSIC_VIDEO_TYPE_UGC"))
+    cli.main(["convert", "Road Trip"])
+    assert env.sp.playlists["sp1"].count("spotify:track:wonderwall") == 1   # cover not matched
+    env.ai_client.models_used.clear()
+    cli.main(["convert", "Road Trip", "--retry-unmatched", "--escalate"])
+    assert "claude-sonnet-5-5" in env.ai_client.models_used
+
+
+def test_report_and_csv(env, tmp_path, capsys):
+    cli.main(["convert", "Road Trip"])
+    csv_path = tmp_path / "r.csv"
+    assert cli.main(["report", "--csv", str(csv_path)]) == 0
+    out = capsys.readouterr().out
+    assert "MISS" in out and "SKIP" in out
+    assert "Song Nobody Has" in csv_path.read_text()
+
+
+def test_usage_errors(env, capsys):
+    assert cli.main(["convert"]) == 1
+    assert "--all" in capsys.readouterr().err
+    assert cli.main(["convert", "Nope Not Here"]) == 1
+
+
+def test_status_runs(env, capsys):
+    assert cli.main(["status"]) == 0
+    assert "Spotify:" in capsys.readouterr().out
+
+
+# Spotify client ---------------------------------------------------------------
+
+class FakeResponse:
+    def __init__(self, status, data=None, headers=None):
+        self.status_code = status
+        self._data = data
+        self.headers = headers or {}
+        self.content = b"" if data is None else json.dumps(data).encode()
+        self.text = self.content.decode()
+
+    def json(self):
+        if self._data is None:
+            raise ValueError
+        return self._data
+
+
+class FakeSession:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = []
+
+    def request(self, method, url, **kw):
+        self.calls.append((method, url, kw))
+        return self.responses.pop(0)
+
+    def post(self, url, data=None, timeout=None):
+        self.calls.append(("POST", url, {"data": data}))
+        return FakeResponse(200, {"access_token": "new", "expires_in": 3600})
+
+
+def _client(tmp_path, responses):
+    token = tmp_path / "t.json"
+    token.write_text(json.dumps({"access_token": "a", "refresh_token": "r",
+                                 "expires_at": time.time() + 999}))
+    session = FakeSession(responses)
+    waits = []
+    return SpotifyClient("cid", token, session=session, sleep=waits.append, pause_between=0), session, waits
+
+
+def test_spotify_short_429_waits_and_retries(tmp_path):
+    item = {"uri": "spotify:track:x", "name": "X", "artists": [{"name": "A"}],
+            "album": {"name": "B"}, "duration_ms": 200000}
+    client, session, waits = _client(tmp_path, [
+        FakeResponse(429, {}, {"Retry-After": "3"}),
+        FakeResponse(200, {"tracks": {"items": [item]}}),
+    ])
+    tracks = client.search_tracks("x", limit=50)
+    assert tracks[0].duration_s == 200 and waits == [4]
+    assert session.calls[-1][2]["params"]["limit"] == 10     # capped for Development Mode
+
+
+def test_spotify_long_429_raises(tmp_path):
+    client, _, _ = _client(tmp_path, [FakeResponse(429, {}, {"Retry-After": "3600"})])
+    with pytest.raises(RateLimited):
+        client.search_tracks("x")
+
+
+def test_spotify_401_refreshes_token(tmp_path):
+    client, session, _ = _client(tmp_path, [FakeResponse(401, {}), FakeResponse(200, {"id": "me"})])
+    assert client.me() == {"id": "me"}
+    assert any(c[0] == "POST" and "token" in c[1] for c in session.calls)
+
+
+def test_spotify_uses_new_endpoints(tmp_path):
+    client, session, _ = _client(tmp_path, [FakeResponse(201, {"id": "pl1"})] +
+                                 [FakeResponse(201, {"snapshot_id": "s"})] * 3)
+    pid = client.create_playlist("Test")
+    batches = []
+    client.add_to_playlist(pid, [f"spotify:track:{i}" for i in range(250)], on_batch=batches.append)
+    urls = [c[1] for c in session.calls]
+    assert urls[0].endswith("/me/playlists")
+    assert all(u.endswith("/playlists/pl1/items") for u in urls[1:])
+    assert [len(b) for b in batches] == [100, 100, 50]
+
+
+def test_store_roundtrip(tmp_path):
+    from ytm2spotify.store import Match
+    s = Store(tmp_path / "db.sqlite")
+    s.save_match(Match("v", "T", "A", "matched", "exact", 0.95, "spotify:track:1", "T", "A"))
+    assert s.get_match("v").spotify_uri == "spotify:track:1"
+    s.save_conversion("PL", "Title", "sp1", "playlist")
+    s.mark_added("PL", ["u1", "u2"])
+    assert s.added_uris("PL") == {"u1", "u2"}

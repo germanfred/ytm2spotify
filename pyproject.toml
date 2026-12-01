@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ytm2spotify"
+version = "1.0.0"
+description = "Copy YouTube Music playlists to Spotify, with AI-assisted song matching"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Jeremy Graham-Cumming" }]
+requires-python = ">=3.10"
+dependencies = [
+    "ytmusicapi>=1.10",
+    "anthropic>=0.40",
+    "requests>=2.28",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=7"]
+
+[project.scripts]
+ytm2spotify = "ytm2spotify.cli:main"
+
+[tool.setuptools]
+packages = ["ytm2spotify"]
