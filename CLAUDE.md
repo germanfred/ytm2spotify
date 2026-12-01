@@ -5,7 +5,7 @@ with Claude Haiku helping to match songs. MIT licensed; intended for GitHub as a
 open-source "bring your own keys" tool.
 
 ## Layout
-- `ytm2spotify/cli.py` - argparse commands: setup, list, convert, report, status, help
+- `ytm2spotify/cli.py` - argparse commands: setup, list, convert, report, review, status, help
 - `ytm2spotify/helptext.py` - long help pages (`ytm2spotify help <topic>`)
 - `ytm2spotify/youtube.py` - reads playlists via unofficial `ytmusicapi`
 - `ytm2spotify/spotify.py` - hand-written Spotify Web API client (PKCE login)
@@ -23,7 +23,9 @@ open-source "bring your own keys" tool.
 - Official audio ("Topic", MUSIC_VIDEO_TYPE_ATV) tracks skip AI clean-up.
 - Matches are cached per YouTube videoId; additions recorded per batch so a 429
   or Ctrl+C can resume. Long Retry-After (>90s) stops the run with exit code 3.
-- Not yet tested against the real services - first live run still to do.
+- First live run done 1 Dec 2026 (YouTube setup, matching, --fresh, review); v1.0.0 released.
+- Haiku/Sonnet 5.5 think by default: AI calls use effort "low" plus THINKING_ROOM tokens.
+- Medleys are split only via `review`, never added automatically.
 
 ## Style
 - British English in all user-facing text; en dashes or hyphens, never em dashes.
