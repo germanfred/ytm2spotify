@@ -200,12 +200,58 @@ def setup_spotify() -> None:
     say(f"Logged in to Spotify as {me.get('display_name') or me.get('id')}.")
 
 
-def _read_pasted_block() -> str:
-    say("Paste the request headers below. When done, press Enter, then Ctrl+D.")
-    try:
+def _read_clipboard() -> str:
+    """Return the clipboard text, or "" if it can't be read on this system."""
+    import shutil
+    import subprocess
+
+    commands = [
+        ["pbpaste"],                                      # macOS
+        ["wl-paste", "--no-newline"],                     # Linux (Wayland)
+        ["xclip", "-selection", "clipboard", "-o"],       # Linux (X11)
+        ["xsel", "--clipboard", "--output"],
+        ["powershell", "-NoProfile", "-Command", "Get-Clipboard -Raw"],  # Windows
+    ]
+    for cmd in commands:
+        if shutil.which(cmd[0]):
+            try:
+                out = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+            except (OSError, subprocess.SubprocessError):
+                continue
+            if out.returncode == 0 and out.stdout.strip():
+                return out.stdout
+    return ""
+
+
+def _read_headers() -> str:
+    """Get the browser request headers from the clipboard, a file or piped input.
+
+    The headers include a very long cookie line, so they can't be pasted at a
+    prompt: the macOS Terminal only accepts about 1,024 characters per line.
+    """
+    if not sys.stdin.isatty():
         return sys.stdin.read()
-    except KeyboardInterrupt:
-        return ""
+    say("Copy the request headers, then come back here.")
+    say("Press Enter to read them from your clipboard, or type the path of a")
+    answer = ask("text file you've saved them in")
+    if answer:
+        # Dragging a file into Terminal quotes the path or escapes its spaces
+        raw = answer.strip().strip("'\"").replace("\\ ", " ")
+        path = Path(raw).expanduser()
+        try:
+            return path.read_text()
+        except OSError as exc:
+            raise UserError(
+                f"Couldn't read {path} ({exc.strerror or exc}). "
+                "Check the path and run: ytm2spotify setup youtube"
+            ) from exc
+    text = _read_clipboard()
+    if not text:
+        raise UserError(
+            "Your clipboard is empty, or couldn't be read. Copy the request headers, "
+            "or save them in a text file, then run: ytm2spotify setup youtube"
+        )
+    return text
 
 
 def setup_youtube() -> None:
@@ -230,11 +276,12 @@ def setup_youtube() -> None:
         say("\n1. Open https://music.youtube.com in your browser (logged in)")
         say("2. Developer Tools (Cmd+Option+I) > Network tab, filter: browse")
         say("3. Click Library, select a POST 'browse' request, copy its Request Headers\n")
-        headers = _read_pasted_block()
+        headers = _read_headers()
         if "cookie" not in headers.lower():
             raise UserError(
                 "Those headers don't include a cookie, so they won't log you in. "
-                "Make sure you copied the Request Headers of a 'browse' request."
+                "Make sure you copied the Request Headers of a 'browse' request, "
+                "then run: ytm2spotify setup youtube"
             )
         try:
             ytmusicapi.setup(filepath=str(path), headers_raw=headers)

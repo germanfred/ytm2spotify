@@ -59,7 +59,9 @@ order. You can also run one part on its own, e.g. `ytm2spotify setup spotify`.
      d. Click a POST request called "browse". Under Headers, find
         "Request Headers" and copy the whole block (in Chrome, right-click a
         header and use Copy all, or select it all and copy).
-     e. Paste it when asked, then press Enter and Ctrl+D on an empty line.
+     e. Go back to Terminal and press Enter: setup reads the headers straight
+        from your clipboard. (They're too long to paste at a prompt.) You can
+        also save them in a text file and type its path instead.
    This login lasts as long as you stay logged in to YouTube Music in that
    browser (typically about two years). If `list` starts failing, re-run this.
    (Advanced: choose the OAuth method instead if you have a Google Cloud

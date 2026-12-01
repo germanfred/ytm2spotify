@@ -87,7 +87,7 @@ This walks you through three steps. You can re-run any one of them on its own la
    - Set the redirect URI to exactly `http://127.0.0.1:8888/callback`. Spotify no longer accepts `localhost`.
    - Tick **Web API**, then save.
    - Copy the **Client ID** into the setup prompt. No client secret is needed. Your browser then opens so you can approve access.
-2. **YouTube Music.** YouTube Music has no official playlist API, so the tool uses the well-known [ytmusicapi](https://github.com/sigma67/ytmusicapi) library and your browser session. Setup shows you how to copy the request headers from your browser's developer tools. The login lasts as long as you stay signed in to YouTube Music in that browser.
+2. **YouTube Music.** YouTube Music has no official playlist API, so the tool uses the well-known [ytmusicapi](https://github.com/sigma67/ytmusicapi) library and your browser session. Setup shows you how to copy the request headers from your browser's developer tools, then reads them straight from your clipboard (they're too long to paste at a Terminal prompt). The login lasts as long as you stay signed in to YouTube Music in that browser.
 3. **AI (optional).** Paste your Anthropic API key. On a Mac it's stored in your Keychain.
 
 Check that everything is connected:

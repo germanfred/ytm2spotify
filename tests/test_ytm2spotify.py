@@ -419,3 +419,40 @@ def test_store_roundtrip(tmp_path):
     s.save_conversion("PL", "Title", "sp1", "playlist")
     s.mark_added("PL", ["u1", "u2"])
     assert s.added_uris("PL") == {"u1", "u2"}
+
+
+# Reading YouTube Music headers ---------------------------------------------
+
+LONG_HEADERS = "accept: */*\ncookie: " + "SID=" + "x" * 3000 + "\nuser-agent: test\n"
+
+
+def _tty(monkeypatch, answer):
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr("builtins.input", lambda prompt="": answer)
+
+
+def test_headers_read_from_clipboard(monkeypatch, capsys):
+    _tty(monkeypatch, "")
+    monkeypatch.setattr(cli, "_read_clipboard", lambda: LONG_HEADERS)
+    assert cli._read_headers() == LONG_HEADERS
+
+
+def test_headers_read_from_file(monkeypatch, tmp_path, capsys):
+    f = tmp_path / "my headers.txt"
+    f.write_text(LONG_HEADERS)
+    _tty(monkeypatch, f"'{f}'")  # Finder drag-and-drop adds quotes
+    assert cli._read_headers() == LONG_HEADERS
+
+
+def test_headers_empty_clipboard_explains_fix(monkeypatch, capsys):
+    _tty(monkeypatch, "")
+    monkeypatch.setattr(cli, "_read_clipboard", lambda: "")
+    with pytest.raises(cli.UserError, match="ytm2spotify setup youtube"):
+        cli._read_headers()
+
+
+def test_headers_file_path_with_escaped_spaces(monkeypatch, tmp_path, capsys):
+    f = tmp_path / "my headers.txt"
+    f.write_text(LONG_HEADERS)
+    _tty(monkeypatch, str(f).replace(" ", "\\ "))
+    assert cli._read_headers() == LONG_HEADERS
