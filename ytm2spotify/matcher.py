@@ -251,7 +251,8 @@ class Matcher:
             if best.score >= RULES_ACCEPT:
                 return self._accept(base, best.track, "fuzzy", best.score)
             return Match(**base, status="unmatched", method="none", confidence=best.score,
-                         note=f"Best guess: {best.track.artist} - {best.track.name}")
+                         note=f"Best guess: {best.track.artist} - {best.track.name}",
+                         **self._guess(best.track))
 
         top = found[:AI_CANDIDATES]
         yt_info = {"title": yt.title, "channel_or_artist": yt.artist, "album": yt.album,
@@ -270,8 +271,9 @@ class Matcher:
             if best.score >= RULES_ACCEPT:
                 return self._accept(base, best.track, "fuzzy", best.score)
             return Match(**base, status="unmatched", method="none", confidence=best.score,
-                         note=f"AI unavailable ({exc.__class__.__name__}); best guess: "
-                              f"{best.track.artist} - {best.track.name}")
+                         note=f"AI unavailable ({exc or exc.__class__.__name__}); best guess: "
+                              f"{best.track.artist} - {best.track.name}",
+                         **self._guess(best.track))
 
         if verdict.choice is not None and verdict.confidence >= AI_ACCEPT:
             pick = top[verdict.choice].track
@@ -280,7 +282,13 @@ class Matcher:
         guess = top[verdict.choice].track if verdict.choice is not None else best.track
         return Match(**base, status="unmatched", method=method, confidence=verdict.confidence,
                      note=f"Not confident ({verdict.reason or 'no reason given'}); "
-                          f"best guess: {guess.artist} - {guess.name}")
+                          f"best guess: {guess.artist} - {guess.name}",
+                     **self._guess(guess))
+
+    @staticmethod
+    def _guess(track: SpotifyTrack) -> dict:
+        """Remember the best guess on a miss, so --accept-best-guess can add it."""
+        return dict(spotify_uri=track.uri, sp_name=track.name, sp_artist=track.artist)
 
     @staticmethod
     def _accept(base: dict, track: SpotifyTrack, method: str, confidence: float,

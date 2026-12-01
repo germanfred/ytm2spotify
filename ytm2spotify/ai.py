@@ -32,6 +32,13 @@ If none of the candidates is right, say so. A wrong match is worse than no match
 Reply with JSON only: {"choice": <candidate number or null>, "confidence": <0.0 to 1.0>, "reason": "<under 15 words>"}."""
 
 
+THINKING_ROOM = 4000   # extra output tokens for the model's thinking
+
+
+class AIError(ValueError):
+    """The AI didn't give a usable answer. The message says why, in plain words."""
+
+
 @dataclass
 class CleanTitle:
     artist: str
@@ -63,7 +70,7 @@ def extract_json(text: str):
                 return json.loads(text[start:end + 1])
             except json.JSONDecodeError:
                 continue
-    raise ValueError("No JSON found in AI reply")
+    raise AIError("the AI's reply wasn't in the expected format")
 
 
 class AIHelper:
@@ -81,21 +88,33 @@ class AIHelper:
         self.output_tokens = 0
 
     def _ask(self, model: str, system: str, user: str, max_tokens: int) -> str:
+        # Current models think before answering, and that thinking counts
+        # towards max_tokens. Keep effort low (these are quick judgements) and
+        # leave plenty of room, or the reply can be all thinking and no answer.
         resp = self.client.messages.create(
             model=model,
-            max_tokens=max_tokens,
+            max_tokens=THINKING_ROOM + max_tokens,
             system=system,
             messages=[{"role": "user", "content": user}],
+            output_config={"effort": "low"},
         )
         self.calls += 1
         usage = getattr(resp, "usage", None)
         if usage is not None:
             self.input_tokens += getattr(usage, "input_tokens", 0) or 0
             self.output_tokens += getattr(usage, "output_tokens", 0) or 0
-        return "".join(
+        text = "".join(
             getattr(block, "text", "") for block in resp.content
             if getattr(block, "type", "text") == "text"
         )
+        stop = getattr(resp, "stop_reason", None)
+        if not text.strip():
+            if stop == "refusal":
+                raise AIError("the AI declined to answer this one")
+            if stop == "max_tokens":
+                raise AIError("the AI ran out of room before answering")
+            raise AIError(f"the AI gave an empty reply (stop reason: {stop})")
+        return text
 
     def clean_titles(self, items: list[dict]) -> dict[int, CleanTitle]:
         """items: [{"i": n, "title": ..., "channel": ..., "album": ...}]"""
@@ -151,4 +170,4 @@ class AIHelper:
         )
 
 
-__all__ = ["AIHelper", "CleanTitle", "Judgement", "ESCALATION_MODEL", "extract_json"]
+__all__ = ["AIError", "AIHelper", "CleanTitle", "Judgement", "ESCALATION_MODEL", "extract_json"]

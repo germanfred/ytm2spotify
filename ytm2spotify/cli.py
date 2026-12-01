@@ -495,7 +495,14 @@ def cmd_convert(args) -> int:
         say("Dry run: matching only, nothing will be changed on Spotify.")
 
     # A fresh copy is a good moment to have another go at earlier misses
-    retry = args.retry_unmatched or args.fresh
+    # Re-matching everything means the Spotify copy must be rebuilt too, or
+    # songs whose match changed would be left in it.
+    fresh = args.fresh or args.rematch_all
+    retry = args.retry_unmatched or fresh
+    rematched: set[str] = set()      # songs re-matched this run (they can be in several playlists)
+    if args.rematch_all:
+        say("Re-matching every song, ignoring earlier matches. This uses more Spotify "
+            "searches and AI calls than usual.")
     matcher = Matcher(spotify, ai, escalate=args.escalate)
     owned_ids: set[str] | None = None
     totals = {"playlists": 0, "songs": 0, "matched": 0, "unmatched": 0, "skipped": 0,
@@ -520,7 +527,10 @@ def cmd_convert(args) -> int:
             todo = []
             for t in tracks:
                 cached = store.get_match(t.video_id)
-                if cached is None or (retry and cached.status == "unmatched"):
+                if (cached is None or (retry and cached.status == "unmatched")
+                        or (args.rematch_all and t.video_id not in rematched)
+                        or (args.accept_best_guess and cached.status == "unmatched"
+                            and not cached.spotify_uri)):
                     todo.append(t)
             # A song can appear twice in one playlist; only match it once
             todo = list({t.video_id: t for t in todo}.values())
@@ -539,13 +549,19 @@ def cmd_convert(args) -> int:
                         say(f"  [{i}/{len(todo)}] {mark} {display_name(t.artist, t.title)}  ->  {target}")
                     elif i % 10 == 0 or i == len(todo):
                         say(f"  matched {i}/{len(todo)}...")
+                rematched.update(t.video_id for t in todo)
 
             # Tally
             matches = [store.get_match(t.video_id) for t in tracks]
             uris: list[str] = []
+            guessed = 0
             for m in matches:
-                if m and m.status == "matched" and m.spotify_uri and m.spotify_uri not in uris:
+                use = m and m.spotify_uri and (
+                    m.status == "matched"
+                    or (args.accept_best_guess and m.status == "unmatched"))
+                if use and m.spotify_uri not in uris:
                     uris.append(m.spotify_uri)
+                    guessed += m.status == "unmatched"
             stats = {s: sum(1 for m in matches if m and m.status == s)
                      for s in ("matched", "unmatched", "skipped")}
             totals["playlists"] += 1
@@ -553,7 +569,8 @@ def cmd_convert(args) -> int:
             for k, v in stats.items():
                 totals[k] += v
             say(f"  Result: {stats['matched']} matched, {stats['unmatched']} need attention, "
-                f"{stats['skipped']} skipped")
+                f"{stats['skipped']} skipped"
+                + (f" ({guessed} best guesses will be added)" if guessed else ""))
             tried = {t.video_id for t in todo}
             stale = sum(1 for vid in {t.video_id for t in tracks} - tried
                         if (m := store.get_match(vid)) and m.status == "unmatched")
@@ -577,14 +594,14 @@ def cmd_convert(args) -> int:
                 existing = None
 
             replace = False
-            if existing and args.fresh and existing.target == "playlist":
+            if existing and fresh and existing.target == "playlist":
                 # Rebuild the playlist we made last time, in the original order,
                 # rather than leaving a duplicate behind.
                 target_id, new_uris, replace = existing.spotify_id, uris, True
                 store.clear_added(pl.id)
                 say(f"  Rebuilding the existing Spotify copy with {len(uris)} songs "
                     "in the original order...")
-            elif existing and not args.fresh:
+            elif existing and not fresh:
                 already = store.added_uris(pl.id)
                 new_uris = [u for u in uris if u not in already]
                 if not new_uris:
@@ -672,6 +689,8 @@ def cmd_report(args) -> int:
     rows = []
     for pid, title in conv_ids:
         matches = store.playlist_matches(pid)
+        # Songs added as guesses: in the Spotify copy, but not because something matched
+        added = store.added_uris(pid) - {m.spotify_uri for m in matches if m.status == "matched"}
         shown = [m for m in matches if args.all_tracks or m.status != "matched"
                  or (m.method or "").startswith("ai")]
         if not shown:
@@ -684,12 +703,16 @@ def cmd_report(args) -> int:
                 detail = f"{m.sp_artist} - {m.sp_name}"
             elif m.status == "skipped":
                 tag, detail = "SKIP", m.note or ""
+            elif m.spotify_uri and m.spotify_uri in added:
+                tag = "GUESS"
+                detail = f"added as a best guess: {m.sp_artist} - {m.sp_name} ({m.note or ''})"
             else:
                 tag, detail = "MISS", m.note or ""
             say(f"  {tag:<20} {display_name(m.yt_artist, m.yt_title)}")
             if detail:
                 say(f"  {'':<20}   -> {detail}")
-            rows.append([title, m.status, m.method or "", m.confidence or "",
+            status = "guessed" if tag == "GUESS" else m.status
+            rows.append([title, status, m.method or "", m.confidence or "",
                          m.yt_artist, m.yt_title, m.sp_artist or "", m.sp_name or "",
                          m.spotify_uri or "", m.note or "",
                          f"https://music.youtube.com/watch?v={m.video_id}"
@@ -791,6 +814,12 @@ def build_parser() -> argparse.ArgumentParser:
                    help=f"AI model for matching (default {config.DEFAULT_MODEL})")
     p.add_argument("--retry-unmatched", action="store_true",
                    help="have another go at songs that failed to match before")
+    p.add_argument("--rematch-all", action="store_true",
+                   help="match every song again, ignoring earlier matches, and rebuild "
+                        "the Spotify copy (implies --fresh)")
+    p.add_argument("--accept-best-guess", action="store_true",
+                   help="add the best guess for songs that don't match; "
+                        "report marks them GUESS")
     p.add_argument("-v", "--verbose", action="store_true",
                    help="show every song as it's matched, not just problems")
     p.set_defaults(func=cmd_convert)

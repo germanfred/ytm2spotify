@@ -169,8 +169,9 @@ class FakeAnthropic:
         self.messages = self
         self.models_used = []
 
-    def create(self, model, max_tokens, system, messages):
+    def create(self, model, max_tokens, system, messages, **extra):
         self.models_used.append(model)
+        self.extra = extra
         payload = json.loads(messages[0]["content"])
         if isinstance(payload, list):                       # title clean-up
             out = []
@@ -662,3 +663,66 @@ def test_all_with_exclude(env, capsys):
     captured = capsys.readouterr()
     assert "doesn't match" in captured.err + captured.out
     assert cli.main(["convert", "Gym", "--exclude", "Road"]) != 0
+
+
+
+class ThinkingOnlyAnthropic:
+    """Answers with nothing but a thinking block, as a model that ran out of room does."""
+
+    def __init__(self, stop_reason):
+        self.messages = self
+        self.stop_reason = stop_reason
+        self.max_tokens = None
+
+    def create(self, model, max_tokens, system, messages, **extra):
+        self.max_tokens = max_tokens
+        self.extra = extra
+        return SimpleNamespace(content=[SimpleNamespace(type="thinking", thinking="")],
+                               stop_reason=self.stop_reason,
+                               usage=SimpleNamespace(input_tokens=10, output_tokens=max_tokens))
+
+
+def test_ai_leaves_room_for_thinking_and_explains_empty_replies():
+    from ytm2spotify.ai import AIError
+    fake = ThinkingOnlyAnthropic("max_tokens")
+    helper = AIHelper(client=fake)
+    with pytest.raises(AIError, match="ran out of room"):
+        helper.judge({"title": "x"}, [{"name": "y"}])
+    assert fake.max_tokens >= 4000
+    assert fake.extra["output_config"] == {"effort": "low"}
+    with pytest.raises(AIError, match="declined"):
+        AIHelper(client=ThinkingOnlyAnthropic("refusal")).judge({"title": "x"}, [{"name": "y"}])
+
+
+def test_ai_failure_reason_shows_in_note():
+    fake = ThinkingOnlyAnthropic("max_tokens")
+    yt = YTTrack("m1", "Beautiful One - Medley With Lyrics", ["Some Channel"], "", 300,
+                 "MUSIC_VIDEO_TYPE_UGC")
+    sp = StrictSpotify()
+    result = Matcher(sp, AIHelper(client=fake)).match(yt, rules_clean(yt))
+    assert result.status == "unmatched"
+    assert "ran out of room" in result.note
+
+
+def test_accept_best_guess_adds_and_reports_guesses(env, capsys):
+    env.yt.data["PLgym0000000000"][1].append(
+        YTTrack("y8", "Ghost Act - Wonderwall (Cover)", ["Ghost Act"], "", 240, "MUSIC_VIDEO_TYPE_UGC"))
+    cli.main(["convert", "Gym"])
+    assert "spotify:track:wonderwall" not in env.sp.playlists["sp1"]     # a miss
+    cli.main(["convert", "Gym", "--accept-best-guess", "--fresh"])
+    assert env.sp.playlists["sp1"][-1] == "spotify:track:wonderwall"     # in its place
+    capsys.readouterr()
+    cli.main(["report", "Gym"])
+    out = capsys.readouterr().out
+    assert "GUESS" in out and "MISS" not in out
+
+
+def test_rematch_all_rematches_and_rebuilds(env, capsys):
+    cli.main(["convert", "Road Trip"])
+    first = list(env.sp.playlists["sp1"])
+    searches = env.sp.searches
+    cli.main(["convert", "Road Trip", "--rematch-all"])
+    assert env.sp.searches > searches                 # looked everything up again
+    assert list(env.sp.playlists) == ["sp1"]          # same playlist, rebuilt
+    assert env.sp.playlists["sp1"] == first
+    assert "Rebuilding" in capsys.readouterr().out

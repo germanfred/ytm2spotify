@@ -197,6 +197,14 @@ EXAMPLES
   ytm2spotify convert --all --yes --retry-unmatched
       After adding an AI key, have another go at earlier misses.
 
+  ytm2spotify convert "Sunday Drive" --rematch-all
+      Match every song again with the latest matching rules, then rebuild
+      the Spotify copy in the original order.
+
+  ytm2spotify convert "Sunday Drive" --fresh --accept-best-guess
+      Rebuild, filling misses with the best guess where there is one.
+      `ytm2spotify report` lists those as GUESS so you can check them.
+
   ytm2spotify report "Sunday Drive" --csv ~/Desktop/sunday.csv
       Songs needing attention, also saved as a spreadsheet.
 """

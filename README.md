@@ -130,6 +130,8 @@ ytm2spotify report --csv ~/Desktop/report.csv   # the same, as a spreadsheet
 | `--no-ai` | Use simple matching rules only |
 | `--model NAME` | Choose the Claude model (default `claude-haiku-5-5`) |
 | `--retry-unmatched` | Have another go at songs that failed before |
+| `--rematch-all` | Match every song again (after an upgrade, say) and rebuild the Spotify copy |
+| `--accept-best-guess` | Add the best guess for songs that don't match; `report` marks them GUESS |
 | `-v`, `--verbose` | Show every song as it's matched |
 
 Every command has `--help`. `ytm2spotify help examples` shows more recipes.
