@@ -6,6 +6,7 @@ interrupted run (rate limit, Ctrl-C, lost Wi-Fi) picks up where it stopped.
 """
 from __future__ import annotations
 
+import json
 import sqlite3
 import time
 from dataclasses import dataclass
@@ -38,6 +39,11 @@ CREATE TABLE IF NOT EXISTS playlist_tracks (
     position        INTEGER NOT NULL,
     video_id        TEXT NOT NULL,
     PRIMARY KEY (yt_playlist_id, position)
+);
+CREATE TABLE IF NOT EXISTS searches (
+    query       TEXT PRIMARY KEY,
+    results     TEXT NOT NULL,      -- JSON list of tracks
+    searched_at REAL
 );
 CREATE TABLE IF NOT EXISTS added (
     yt_playlist_id  TEXT NOT NULL,
@@ -180,6 +186,18 @@ class Store:
             "SELECT spotify_uri FROM added WHERE yt_playlist_id = ?", (playlist_id,)
         ).fetchall()
         return {r["spotify_uri"] for r in rows}
+
+    def get_search(self, query: str, max_age: float) -> list[dict] | None:
+        row = self.db.execute("SELECT results, searched_at FROM searches WHERE query = ?",
+                              (query,)).fetchone()
+        if row is None or time.time() - row["searched_at"] > max_age:
+            return None
+        return json.loads(row["results"])
+
+    def save_search(self, query: str, results: list[dict]) -> None:
+        self.db.execute("INSERT OR REPLACE INTO searches VALUES (?,?,?)",
+                        (query, json.dumps(results), time.time()))
+        self.db.commit()
 
     def clear_added(self, playlist_id: str) -> None:
         self.db.execute("DELETE FROM added WHERE yt_playlist_id = ?", (playlist_id,))

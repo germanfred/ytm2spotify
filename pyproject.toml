@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ytm2spotify"
-version = "1.0.0"
+version = "1.1.0"
 description = "Copy YouTube Music playlists to Spotify, with AI-assisted song matching"
 readme = "README.md"
 license = "MIT"

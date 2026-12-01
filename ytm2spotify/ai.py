@@ -18,6 +18,8 @@ VERSIONS = ("original", "live", "remix", "acoustic", "cover", "instrumental",
 CLEAN_SYSTEM = """You tidy up YouTube music video titles so the song can be found on Spotify.
 For each item, work out the real performing artist and the song title.
 - Remove noise such as "Official Video", "Lyrics", "HD", "4K", "Visualizer", "Audio", "MV", "[Official]", channel suffixes like "VEVO" or "- Topic".
+- Correct obvious misspellings of well-known artists and song titles (e.g. "Benny Godman" -> "Benny Goodman").
+- The artist is who performs the song, not the channel that uploaded it. If someone else performs it (a cover, tribute band, drum cover, flash mob or school band), set version to "cover" and keep the original artist.
 - Keep featured artists in the artist field, separated by ", ".
 - Keep genuine parts of the title (e.g. "Pt. 2", "Reprise").
 - version is one of: original, live, remix, acoustic, cover, instrumental, karaoke, demo, sped up, slowed, other. Use "original" unless the title says otherwise. "Remastered" counts as original.

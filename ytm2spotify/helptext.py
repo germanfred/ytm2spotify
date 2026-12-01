@@ -103,6 +103,9 @@ HOW MATCHING WORKS
    larger Sonnet model ("ai-escalated").
    Without AI (--no-ai or no key), a score of 0.78 or more is accepted
    ("fuzzy") and the rest are left unmatched.
+   If the exact version isn't on Spotify (a live video, an extended mix),
+   the original recording by the same artist is used ("version"). Covers
+   by other people stay unmatched. --strict-versions turns this off.
 
 Medleys: when a video is two or more songs one after another and the
 medley isn't on Spotify as one track, the AI names the songs and each is
@@ -129,6 +132,9 @@ Spotify Development Mode (what your registered app runs in):
   - The app owner needs Spotify Premium.
   - Up to five Spotify users can be authorised, so this is a personal tool.
   - Search returns at most 10 results per query.
+  - Requests are spaced out, one a second by default (change with --pace).
+    Spotify can ban an app that sends too many for up to a day.
+  - Searches are remembered for a month, so re-runs don't repeat them.
   - Requests are rate limited. When Spotify says "slow down", the tool waits
     and carries on by itself if the wait is short (up to 90 seconds).
     For longer waits it stops, tells you how long Spotify asked for, and

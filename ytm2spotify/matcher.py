@@ -21,6 +21,7 @@ AUTO_ACCEPT = 0.90       # score at which we don't bother asking the AI
 RULES_ACCEPT = 0.78      # without AI, accept at or above this
 AI_ACCEPT = 0.60         # AI confidence needed to accept its pick
 AI_CANDIDATES = 5
+MAX_SEARCHES = 5         # per song; a long run can otherwise hit Spotify's daily limit
 
 # Noise that sometimes trails a title without brackets, e.g. "Song Official Video"
 TAIL_NOISE = re.compile(
@@ -156,7 +157,8 @@ def duration_score(a: int | None, b: int | None, video: bool) -> float:
     return max(0.0, 1 - diff / 120)
 
 
-def score(clean: CleanTitle, yt: YTTrack, cand: SpotifyTrack) -> float:
+def name_scores(clean: CleanTitle, cand: SpotifyTrack) -> tuple[float, float]:
+    """How well the song title and the artist match, ignoring version and length."""
     title_s = similarity(norm_title(clean.title), norm_title(cand.name))
     yt_artists = [norm(a) for a in artist_names(clean.artist) if norm(a)]
     sp_artists = [norm(a) for a in cand.artists if norm(a)]
@@ -164,21 +166,38 @@ def score(clean: CleanTitle, yt: YTTrack, cand: SpotifyTrack) -> float:
         artist_s = max(similarity(x, y) for x in yt_artists for y in sp_artists)
     else:
         artist_s = 0.4
+    return title_s, artist_s
+
+
+def score(clean: CleanTitle, yt: YTTrack, cand: SpotifyTrack) -> float:
+    title_s, artist_s = name_scores(clean, cand)
     dur_s = duration_score(yt.duration_s, cand.duration_s, video=not yt.is_clean)
+    if title_s >= 0.95 and artist_s >= 0.9:
+        # Same song by the same artist: a longer video or an intro shouldn't sink it
+        dur_s = max(dur_s, 0.8)
     total = 0.5 * title_s + 0.35 * artist_s + 0.15 * dur_s
 
+    total -= min(0.3, 0.15 * version_mismatch(clean, cand))
+    return round(max(0.0, min(1.0, total)), 3)
+
+
+def version_mismatch(clean: CleanTitle, cand: SpotifyTrack) -> int:
+    """How many version labels (live, remix, cover...) differ between the two."""
     wanted = set() if clean.version in ("original", "other") else {clean.version}
     wanted |= versions_in(clean.title)
     got = versions_in(cand.name) | versions_in(cand.album)
-    mismatch = len(wanted ^ got)
-    total -= min(0.3, 0.15 * mismatch)
-    return round(max(0.0, min(1.0, total)), 3)
+    return len(wanted ^ got)
+
+
+NOT_THE_ARTIST = re.compile(r"\b(cover|covered|tribute|karaoke|drum cover|flash ?mob|"
+                            r"in the style of|performed by)\b", re.I)
 
 
 class Matcher:
     def __init__(self, spotify: SpotifyClient, ai: AIHelper | None = None,
-                 escalate: bool = False):
+                 escalate: bool = False, prefer_original: bool = True):
         self.spotify = spotify
+        self.prefer_original = prefer_original
         self.ai = ai
         self.escalate = escalate and ai is not None and ai.escalation_model is not None
 
@@ -213,16 +232,22 @@ class Matcher:
         # Most specific first. Spotify's track: filter needs the words of the
         # name, and Spotify's names rarely carry "(feat. ...)", "[HD]" or
         # "- 2015 Remaster" the way YouTube's do, so fall back to the bare title.
+        bare = titles[-1]
         queries: list[str] = []
-        for artist in artists:
-            queries += [f'track:"{t}" artist:"{artist}"' for t in titles]
         if artists:
-            queries.append(f"{artists[-1]} {titles[-1]}")
-            queries.append(f"{artists[0]} {title}")
-        else:
-            queries += titles
+            queries.append(f'track:"{title}" artist:"{artists[0]}"')
+            queries.append(f'track:"{bare}" artist:"{artists[0]}"')
+            queries.append(f"{artists[0]} {bare}")
+        # The song name alone, in case the artist is misspelt ("Benny Godman")
+        # or is really the uploader's channel
+        queries.append(f'track:"{bare}"')
+        if len(artists) > 1:
+            queries.append(f'track:"{bare}" artist:"{artists[1]}"')
+        queries += [f'track:"{t}" artist:"{artists[0]}"' for t in titles[1:-1]] if artists else []
+        queries.append(bare)
+        queries = list(dict.fromkeys(queries))[:MAX_SEARCHES]   # Spotify rate-limits hard
         seen: dict[str, Scored] = {}
-        for q in dict.fromkeys(queries):          # drop duplicates, keep order
+        for q in queries:
             for t in self.spotify.search_tracks(q):
                 if t.uri not in seen:
                     seen[t.uri] = Scored(t, score(clean, yt, t))
@@ -256,11 +281,12 @@ class Matcher:
             return self._accept(base, best.track, "exact", best.score)
 
         if self.ai is None:
-            if best.score >= RULES_ACCEPT:
+            if best.score >= RULES_ACCEPT and not version_mismatch(clean, best.track):
                 return self._accept(base, best.track, "fuzzy", best.score)
-            return Match(**base, status="unmatched", method="none", confidence=best.score,
-                         note=f"Best guess: {best.track.artist} - {best.track.name}",
-                         **self._guess(best.track))
+            return self._or_original(base, clean, yt, found, Match(
+                **base, status="unmatched", method="none", confidence=best.score,
+                note=f"Best guess: {best.track.artist} - {best.track.name}",
+                **self._guess(best.track)))
 
         top = found[:AI_CANDIDATES]
         yt_info = {"title": yt.title, "channel_or_artist": yt.artist, "album": yt.album,
@@ -276,22 +302,24 @@ class Matcher:
                 verdict = self.ai.judge(yt_info, cands, escalate=True)
                 method = "ai-escalated"
         except Exception as exc:  # noqa: BLE001 - fall back to the rules
-            if best.score >= RULES_ACCEPT:
+            if best.score >= RULES_ACCEPT and not version_mismatch(clean, best.track):
                 return self._accept(base, best.track, "fuzzy", best.score)
-            return Match(**base, status="unmatched", method="none", confidence=best.score,
-                         note=f"AI unavailable ({exc or exc.__class__.__name__}); best guess: "
-                              f"{best.track.artist} - {best.track.name}",
-                         **self._guess(best.track))
+            return self._or_original(base, clean, yt, found, Match(
+                **base, status="unmatched", method="none", confidence=best.score,
+                note=f"AI unavailable ({exc or exc.__class__.__name__}); best guess: "
+                     f"{best.track.artist} - {best.track.name}",
+                **self._guess(best.track)))
 
         if verdict.choice is not None and verdict.confidence >= AI_ACCEPT:
             pick = top[verdict.choice].track
             return self._accept(base, pick, method, verdict.confidence, verdict.reason)
 
         guess = top[verdict.choice].track if verdict.choice is not None else best.track
-        return Match(**base, status="unmatched", method=method, confidence=verdict.confidence,
-                     note=f"Not confident ({verdict.reason or 'no reason given'}); "
-                          f"best guess: {guess.artist} - {guess.name}",
-                     **self._guess(guess))
+        return self._or_original(base, clean, yt, found, Match(
+            **base, status="unmatched", method=method, confidence=verdict.confidence,
+            note=f"Not confident ({verdict.reason or 'no reason given'}); "
+                 f"best guess: {guess.artist} - {guess.name}",
+            **self._guess(guess)))
 
     def _match_parts(self, yt: YTTrack, clean: CleanTitle, base: dict, whole: Match) -> Match:
         """Find each song of a medley on its own, in order, as a suggestion for review."""
@@ -314,6 +342,32 @@ class Matcher:
                      confidence=min(r.confidence or 0 for r in found), note=note,
                      spotify_uri=" ".join(r.spotify_uri for r in found),
                      sp_name=names, sp_artist=found[0].sp_artist)
+
+    def _or_original(self, base: dict, clean: CleanTitle, yt: YTTrack,
+                     found: list[Scored], miss: Match) -> Match:
+        """When the exact version (live, extended, with intro...) isn't on Spotify,
+        settle for the original recording of the same song by the same artist.
+        Covers and tributes by someone else stay misses."""
+        if not self.prefer_original or clean.version in ("cover", "karaoke"):
+            return miss
+        if NOT_THE_ARTIST.search(yt.title) or NOT_THE_ARTIST.search(clean.title):
+            return miss
+        best, best_key = None, None
+        for s in found:
+            title_s, artist_s = name_scores(clean, s.track)
+            if title_s < 0.9 or artist_s < 0.85:
+                continue
+            extras = versions_in(s.track.name) | versions_in(s.track.album)
+            key = (not extras, title_s + artist_s)    # plain studio versions first
+            if best_key is None or key > best_key:
+                best, best_key = s.track, key
+        if best is None:
+            return miss
+        wanted = clean.version if clean.version not in ("original", "other") else "this"
+        return Match(**base, status="matched", method="version", confidence=0.8,
+                     spotify_uri=best.uri, sp_name=best.name, sp_artist=best.artist,
+                     note=f"The {wanted} version isn't on Spotify, so using "
+                          f"{best.artist} - {best.name}")
 
     @staticmethod
     def _guess(track: SpotifyTrack) -> dict:

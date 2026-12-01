@@ -38,6 +38,7 @@ SCOPES = " ".join([
 ])
 SEARCH_LIMIT = 10          # Development Mode maximum
 ADD_BATCH = 100
+DEFAULT_PACE = 1.0      # seconds between Spotify requests (change with --pace)
 LIBRARY_BATCH = 40
 
 
@@ -110,13 +111,16 @@ class SpotifyClient:
                  session: requests.Session | None = None,
                  sleep: Callable[[float], None] = time.sleep,
                  max_wait: int = 90,
-                 pause_between: float = 0.1):
+                 pause_between: float = DEFAULT_PACE,
+                 clock: Callable[[], float] = time.monotonic):
         self.client_id = client_id
         self.token_path = Path(token_path)
         self.http = session or requests.Session()
         self.sleep = sleep
         self.max_wait = max_wait
-        self.pause_between = pause_between
+        self.pause_between = pause_between   # minimum seconds between requests
+        self.clock = clock
+        self._last_request: float | None = None
         self._token: dict | None = None
         self.requests_made = 0
 
@@ -219,6 +223,7 @@ class SpotifyClient:
         server_errors = 0
         while True:
             headers = {"Authorization": f"Bearer {self._access_token()}"}
+            self._keep_pace()
             resp = self.http.request(method, url, headers=headers, timeout=30, **kwargs)
             self.requests_made += 1
 
@@ -244,14 +249,21 @@ class SpotifyClient:
                     message = resp.text
                 raise SpotifyError(resp.status_code, message)
 
-            if self.pause_between:
-                self.sleep(self.pause_between)
             if not resp.content:
                 return {}
             try:
                 return resp.json()
             except ValueError:
                 return {}
+
+    def _keep_pace(self) -> None:
+        """Space requests out evenly. Spotify answers bursts with a 429 and, if
+        they keep coming, a ban that can last a day."""
+        if self.pause_between and self._last_request is not None:
+            wait = self._last_request + self.pause_between - self.clock()
+            if wait > 0:
+                self.sleep(wait)
+        self._last_request = self.clock()
 
     # API calls ---------------------------------------------------------
 

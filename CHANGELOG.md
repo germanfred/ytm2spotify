@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.1.0 - 2026-12-01
+
+### Gentler on Spotify
+- Spotify requests are now spaced out evenly, one a second by default (`--pace SECONDS` to change it). Fast bursts could earn a Spotify ban of up to a day.
+- Search results are remembered for a month, so re-runs, `--retry-unmatched`, `--rematch-all` and songs that appear in several playlists don't search again.
+- At most 5 searches per song, cheapest and most specific first, stopping as soon as there's a clear match.
+- Progress shows roughly how long is left, and the summary shows how many searches were made.
+
+### Better matching
+- Misspelt names are corrected before searching ("Benny Godman" finds Benny Goodman), and a title-only search catches songs whose artist field is really the uploader's channel.
+- When the exact version isn't on Spotify (a live video, an extended mix, a version "with intro"), the original recording by the same artist is used instead. `report` marks these VERSION. Use `--strict-versions` to turn this off.
+- Covers, tributes, drum covers and flash mobs by other people are recognised and stay as misses rather than being swapped for the original.
+- A longer video or an intro no longer sinks a song whose title and artist match exactly.
+- Without AI, a close match with a different version (live versus studio) is no longer accepted silently.
+
+
 ## 1.0.0 - 2026-12-01
 
 First public release.

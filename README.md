@@ -135,6 +135,8 @@ ytm2spotify review                              # approve best guesses one by on
 | `--no-ai` | Use simple matching rules only |
 | `--model NAME` | Choose the Claude model (default `claude-haiku-5-5`) |
 | `--retry-unmatched` | Have another go at songs that failed before |
+| `--strict-versions` | Don't swap a missing live or edit version for the original recording |
+| `--pace SECONDS` | Time between Spotify requests (default 1). Lower is faster but risks a Spotify ban |
 | `--rematch-all` | Match every song again (after an upgrade, say) and rebuild the Spotify copy |
 | `--accept-best-guess` | Add the best guess for songs that don't match; `report` marks them GUESS |
 | `-v`, `--verbose` | Show every song as it's matched |
@@ -146,6 +148,8 @@ Every command has `--help`. `ytm2spotify help examples` shows more recipes.
 1. **Tidy the title.** Official audio tracks (YouTube's "Topic" channels) already have clean metadata and are used as they are. Other titles go to Claude in batches of 20, which pulls out the artist, song and version, and spots non-songs such as podcasts.
 2. **Search Spotify** by song and artist, and score each result on title, artist and duration, with a penalty for the wrong version.
 3. **Decide.** A score of 0.90 or more is accepted straight away. Otherwise Claude sees the top five results and picks one, or says none fits, and needs at least 60% confidence. With `--escalate`, doubtful calls go to Claude Sonnet as well.
+
+If the exact version isn't on Spotify (say a live video), the original recording by the same artist is used and `report` marks it VERSION. Covers by other people stay as misses.
 
 Some songs simply aren't on Spotify, such as bootlegs, fan uploads and many live recordings. `ytm2spotify report` lists them with the best guess, where there is one. Run `ytm2spotify help matching` for the details.
 
@@ -167,6 +171,7 @@ Song titles and artists are sent to Anthropic's API for matching. Nothing else a
 ## Limits
 
 - **Spotify Development Mode** allows up to five authorised users per app, and the app owner needs Premium. That's why each person registers their own app.
+- **Big libraries.** Spotify bans apps that send too many requests, sometimes for a whole day. ytm2spotify paces itself (one request a second by default) and remembers searches, but a library of thousands of songs still takes a while. Converting a few playlists at a time works best.
 - **Rate limits.** Spotify sometimes asks clients to slow down. Short pauses are handled automatically. For long ones, ytm2spotify stops, tells you how long Spotify asked for, and keeps everything done so far. Run the same command again later.
 - **One-way sync.** Songs removed from a YouTube playlist aren't removed from Spotify.
 
@@ -182,7 +187,7 @@ Song titles and artists are sent to Anthropic's API for matching. Nothing else a
 
 ## Roadmap
 
-- **v1.1:** a choice of AI provider. As well as Claude, support any OpenAI-compatible API, which covers ChatGPT, Gemini and local models through Ollama.
+- **v2.0.0:** a choice of AI provider. As well as Claude, support any OpenAI-compatible API, which covers ChatGPT, Gemini and local models through Ollama.
 
 See [CHANGELOG.md](CHANGELOG.md) for what's in each release.
 

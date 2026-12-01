@@ -26,6 +26,10 @@ open-source "bring your own keys" tool.
 - First live run done 1 Dec 2026 (YouTube setup, matching, --fresh, review); v1.0.0 released.
 - Haiku/Sonnet 5.5 think by default: AI calls use effort "low" plus THINKING_ROOM tokens.
 - Medleys are split only via `review`, never added automatically.
+- Spotify banned the app for ~24h after an 806-song run: requests are paced (1/s default, --pace),
+  searches cached 30 days in the `searches` table, max 5 searches per song.
+- Missing live/edit versions fall back to the original recording (method "version");
+  covers by others never do. --strict-versions disables it.
 
 ## Style
 - British English in all user-facing text; en dashes or hyphens, never em dashes.

@@ -726,12 +726,14 @@ def test_accept_best_guess_adds_and_reports_guesses(env, capsys):
 def test_rematch_all_rematches_and_rebuilds(env, capsys):
     cli.main(["convert", "Road Trip"])
     first = list(env.sp.playlists["sp1"])
-    searches = env.sp.searches
+    capsys.readouterr()
     cli.main(["convert", "Road Trip", "--rematch-all"])
-    assert env.sp.searches > searches                 # looked everything up again
+    out = capsys.readouterr().out
+    assert "Re-matching every song" in out
+    assert "answered from the cache" in out          # same searches aren't repeated
     assert list(env.sp.playlists) == ["sp1"]          # same playlist, rebuilt
     assert env.sp.playlists["sp1"] == first
-    assert "Rebuilding" in capsys.readouterr().out
+    assert "Rebuilding" in out
 
 
 def test_review_adds_approved_guess_in_place(env, monkeypatch, capsys):
@@ -789,3 +791,72 @@ def test_medley_with_a_missing_part_offers_the_found_ones():
     assert result.status == "unmatched" and result.method == "split"
     assert result.uris == ["spotify:track:yellow"]
     assert "not found" in result.note
+
+
+
+# Spotify pacing, typos and versions -------------------------------------------
+
+def test_spotify_keeps_an_even_pace(tmp_path):
+    token = tmp_path / "t.json"
+    token.write_text(json.dumps({"access_token": "a", "refresh_token": "r",
+                                 "expires_at": time.time() + 999}))
+    now = [100.0]
+    waits = []
+
+    def sleep(sec):
+        waits.append(round(sec, 2))
+        now[0] += sec
+
+    item = {"uri": "spotify:track:x", "name": "X", "artists": [{"name": "A"}], "duration_ms": 1000}
+    session = FakeSession([FakeResponse(200, {"tracks": {"items": [item]}})] * 3)
+    client = SpotifyClient("cid", token, session=session, sleep=sleep,
+                           pause_between=1.0, clock=lambda: now[0])
+    for _ in range(3):
+        client.search_tracks("x")
+        now[0] += 0.25                       # work done between requests
+    assert waits == [0.75, 0.75]
+
+
+def test_search_cache_reuses_results(env):
+    store = cli.open_store()
+    search = cli.CachedSearch(env.sp, store)
+    first = search.search_tracks("Yellow Coldplay")
+    again = search.search_tracks("Yellow Coldplay")
+    assert first == again and search.searches == 1 and search.reused == 1
+
+
+def test_misspelt_artist_found_by_title():
+    class TypoSpotify:
+        def search_tracks(self, query, limit=10):
+            if 'artist:"Benny Godman"' in query or "Godman" in query:
+                return []
+            return [SpotifyTrack("spotify:track:sing", "Sing, Sing, Sing", ["Benny Goodman"], "", 517)]
+    yt = YTTrack("b1", "Sing Sing Sing", ["Benny Godman"], "Jazz", 303, OFFICIAL_AUDIO)
+    result = Matcher(TypoSpotify(), None).match(yt, rules_clean(yt))
+    assert result.status == "matched" and result.spotify_uri == "spotify:track:sing"
+
+
+class VersionSpotify:
+    def search_tracks(self, query, limit=10):
+        return [SpotifyTrack("spotify:track:zombie", "Zombie", ["The Cranberries"], "No Need to Argue", 306),
+                SpotifyTrack("spotify:track:other", "Zombie Nation", ["Kernkraft 400"], "", 220)]
+
+
+def test_live_version_missing_falls_back_to_original():
+    from ytm2spotify.ai import CleanTitle
+    yt = YTTrack("z1", "The Cranberries - Zombie 1999 Live Video", ["Fan"], "", 324, "MUSIC_VIDEO_TYPE_UGC")
+    clean = CleanTitle(artist="The Cranberries", title="Zombie", version="live")
+    result = Matcher(VersionSpotify(), None).match(yt, clean)
+    assert result.status == "matched" and result.method == "version"
+    assert result.spotify_uri == "spotify:track:zombie"
+    strict = Matcher(VersionSpotify(), None, prefer_original=False).match(yt, clean)
+    assert strict.status == "unmatched"
+
+
+def test_cover_does_not_fall_back_to_original():
+    from ytm2spotify.ai import CleanTitle
+    yt = YTTrack("z2", "Zombie - drum cover by Sina", ["sina-drums"], "", 324, "MUSIC_VIDEO_TYPE_UGC")
+    clean = CleanTitle(artist="The Cranberries", title="Zombie", version="cover")
+    assert Matcher(VersionSpotify(), None).match(yt, clean).status == "unmatched"
+    clean2 = CleanTitle(artist="The Cranberries", title="Zombie", version="live")
+    assert Matcher(VersionSpotify(), None).match(yt, clean2).status == "unmatched"   # title says cover

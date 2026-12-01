@@ -165,6 +165,40 @@ def resolve_playlist(ref: str, library: list[YTPlaylist]) -> YTPlaylist:
     raise UserError(f'"{ref}" matches more than one playlist:\n{names}\nBe more specific.')
 
 
+class CachedSearch:
+    """Remembers Spotify search results for a month, so re-runs, retries and
+    songs that appear in several playlists don't search again."""
+
+    MAX_AGE = 30 * 24 * 3600
+
+    def __init__(self, spotify, store: Store):
+        self.spotify, self.store = spotify, store
+        self.searches = self.reused = 0
+
+    def search_tracks(self, query: str, limit: int = 10):
+        from dataclasses import asdict
+
+        from .spotify import SpotifyTrack
+
+        cached = self.store.get_search(query, self.MAX_AGE)
+        if cached is not None:
+            self.reused += 1
+            return [SpotifyTrack(**t) for t in cached]
+        self.searches += 1
+        tracks = self.spotify.search_tracks(query, limit)
+        self.store.save_search(query, [asdict(t) for t in tracks])
+        return tracks
+
+
+def fmt_duration(seconds: float) -> str:
+    minutes = round(seconds / 60)
+    if minutes < 1:
+        return "under a minute"
+    if minutes < 90:
+        return f"about {minutes} min"
+    return f"about {minutes / 60:.1f} hours"
+
+
 def playlist_kinds(yt, library: list[YTPlaylist]) -> dict[str, str]:
     """Look inside each playlist: "video" if it's mostly ordinary YouTube
     videos, "unreadable" if YouTube won't return it, otherwise "music"."""
@@ -510,7 +544,13 @@ def cmd_convert(args) -> int:
     if args.rematch_all:
         say("Re-matching every song, ignoring earlier matches. This uses more Spotify "
             "searches and AI calls than usual.")
-    matcher = Matcher(spotify, ai, escalate=args.escalate)
+    pace = args.pace if args.pace is not None else float(cfg.get("spotify_pace", 1.0))
+    spotify.pause_between = max(0.0, pace)
+    search = CachedSearch(spotify, store)
+    matcher = Matcher(search, ai, escalate=args.escalate,
+                      prefer_original=not args.strict_versions)
+    say(f"Spotify pace: one request every {pace:g}s (change with --pace). "
+        "Big libraries are best converted a few playlists at a time.")
     owned_ids: set[str] | None = None
     totals = {"playlists": 0, "songs": 0, "matched": 0, "unmatched": 0, "skipped": 0,
               "added": 0}
@@ -549,6 +589,7 @@ def cmd_convert(args) -> int:
 
             if todo:
                 cleaned = matcher.clean_all(todo)
+                match_started = time.time()
                 for i, t in enumerate(todo, 1):
                     result = matcher.match(t, cleaned[t.video_id])
                     store.save_match(result)
@@ -558,7 +599,9 @@ def cmd_convert(args) -> int:
                                   if result.status == "matched" else (result.note or ""))
                         say(f"  [{i}/{len(todo)}] {mark} {display_name(t.artist, t.title)}  ->  {target}")
                     elif i % 10 == 0 or i == len(todo):
-                        say(f"  matched {i}/{len(todo)}...")
+                        left = (time.time() - match_started) / i * (len(todo) - i)
+                        eta = f" - {fmt_duration(left)} left" if i < len(todo) else ""
+                        say(f"  matched {i}/{len(todo)}{eta}...")
                 rematched.update(t.video_id for t in todo)
 
             # Tally
@@ -669,6 +712,7 @@ def cmd_convert(args) -> int:
                 f"{totals['matched']} matched, {totals['unmatched']} need attention, "
                 f"{totals['skipped']} skipped. {totals['added']} added to Spotify. "
                 f"({elapsed}s)")
+            say(f"Spotify: {search.searches} searches ({search.reused} answered from the cache).")
             if ai is not None and ai.calls:
                 say(f"AI: {ai.calls} calls, {ai.input_tokens + ai.output_tokens:,} tokens.")
             if totals["unmatched"]:
@@ -705,13 +749,15 @@ def cmd_report(args) -> int:
         # Songs added as guesses: in the Spotify copy, but not because something matched
         added = store.added_uris(pid) - {u for m in matches if m.status == "matched" for u in m.uris}
         shown = [m for m in matches if args.all_tracks or m.status != "matched"
-                 or (m.method or "").startswith("ai") or m.method == "split"]
+                 or (m.method or "").startswith("ai") or m.method in ("split", "version")]
         if not shown:
             continue
         say(f"\n{title}")
         for m in shown:
             if m.status == "matched" and m.method == "split":
                 tag, detail = "SPLIT", m.note or ""
+            elif m.status == "matched" and m.method == "version":
+                tag, detail = "VERSION", m.note or ""
             elif m.status == "matched":
                 conf = f"{round((m.confidence or 0) * 100)}%"
                 tag = f"OK  ({m.method}, {conf})"
@@ -933,6 +979,12 @@ def build_parser() -> argparse.ArgumentParser:
                    help=f"AI model for matching (default {config.DEFAULT_MODEL})")
     p.add_argument("--retry-unmatched", action="store_true",
                    help="have another go at songs that failed to match before")
+    p.add_argument("--pace", type=float, metavar="SECONDS",
+                   help="seconds between Spotify requests (default 1; lower is faster "
+                        "but risks a long Spotify ban)")
+    p.add_argument("--strict-versions", action="store_true",
+                   help="don't fall back to the original recording when the exact live "
+                        "or edit version isn't on Spotify")
     p.add_argument("--rematch-all", action="store_true",
                    help="match every song again, ignoring earlier matches, and rebuild "
                         "the Spotify copy (implies --fresh)")
