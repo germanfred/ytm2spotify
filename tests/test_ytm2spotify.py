@@ -621,3 +621,44 @@ def test_recreated_playlist_gets_every_song_on_later_runs(env):
     env.sp.playlists[new_id].clear()
     cli.main(["convert", "Road Trip", "--fresh"])
     assert env.sp.playlists[new_id] == full
+
+
+# Video playlists and --exclude ------------------------------------------------
+
+def _talks():
+    return [YTTrack(f"v{i}", f"How to Grow Your Business, Part {i}", ["Some Channel"], "", 900, None)
+            for i in range(5)]
+
+
+def test_video_playlist_detection():
+    from ytm2spotify.youtube import is_video_playlist
+    assert is_video_playlist(_talks())
+    assert not is_video_playlist(make_tracks())
+    assert not is_video_playlist(make_tracks() + _talks()[:3])   # some talks in a music list
+    assert not is_video_playlist([])
+
+
+def test_all_leaves_out_video_playlists(env, capsys):
+    env.yt.data["PLtalks00000000"] = ("Business Talks", _talks())
+    cli.main(["convert", "--all", "--yes"])
+    out = capsys.readouterr().out
+    assert "Business Talks" in out and "--include-videos" in out
+    assert "Business Talks" not in env.sp.names.values()
+    assert len(env.sp.playlists) == 2
+
+
+def test_list_marks_video_playlists(env, capsys):
+    env.yt.data["PLtalks00000000"] = ("Business Talks", _talks())
+    cli.main(["list"])
+    line = [l for l in capsys.readouterr().out.splitlines() if "Business Talks" in l][0]
+    assert "videos" in line
+
+
+def test_all_with_exclude(env, capsys):
+    cli.main(["convert", "--all", "--yes", "--exclude", "gym"])
+    assert list(env.sp.names.values()) == ["Road Trip"]
+    capsys.readouterr()
+    assert cli.main(["convert", "--all", "--yes", "--exclude", "Nope"]) != 0
+    captured = capsys.readouterr()
+    assert "doesn't match" in captured.err + captured.out
+    assert cli.main(["convert", "Gym", "--exclude", "Road"]) != 0

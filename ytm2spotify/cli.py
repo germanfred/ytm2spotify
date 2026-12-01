@@ -9,7 +9,8 @@ from pathlib import Path
 
 from . import __version__, config, helptext
 from .store import Store
-from .youtube import EPISODES_FOR_LATER, LIKED_MUSIC, YTPlaylist, parse_playlist_ref
+from .youtube import (EPISODES_FOR_LATER, LIKED_MUSIC, YTPlaylist, is_video_playlist,
+                      parse_playlist_ref)
 
 EXIT_OK, EXIT_ERROR, EXIT_USAGE, EXIT_RATE_LIMITED, EXIT_INTERRUPTED = 0, 1, 2, 3, 130
 
@@ -155,6 +156,39 @@ def resolve_playlist(ref: str, library: list[YTPlaylist]) -> YTPlaylist:
         )
     names = "\n".join(f"  - {p.title}" for p in partial[:15])
     raise UserError(f'"{ref}" matches more than one playlist:\n{names}\nBe more specific.')
+
+
+def playlist_kinds(yt, library: list[YTPlaylist]) -> dict[str, str]:
+    """Look inside each playlist: "video" if it's mostly ordinary YouTube
+    videos, "unreadable" if YouTube won't return it, otherwise "music"."""
+    todo = [p for p in library if not p.special]
+    if todo:
+        say(f"Checking what's in {len(todo)} playlists...")
+    kinds: dict[str, str] = {}
+    for p in todo:
+        try:
+            _, tracks = yt.playlist(p.id)
+        except Exception:  # noqa: BLE001 - reported, and skipped later
+            kinds[p.id] = "unreadable"
+            continue
+        kinds[p.id] = "video" if is_video_playlist(tracks) else "music"
+    return kinds
+
+
+def excluded_ids(refs: list[str], library: list[YTPlaylist]) -> set[str]:
+    """Playlists named by --exclude: exact names first, else partial matches."""
+    ids: set[str] = set()
+    for ref in refs:
+        pid = parse_playlist_ref(ref)
+        wanted = ref.strip().lower()
+        hits = ([p for p in library if p.id == pid] if pid else
+                [p for p in library if p.title.lower() == wanted]
+                or [p for p in library if wanted in p.title.lower()])
+        if not hits:
+            raise UserError(f'--exclude "{ref}" doesn\'t match any playlist. '
+                            "Run ytm2spotify list to see the names.")
+        ids |= {p.id for p in hits}
+    return ids
 
 
 # Commands ----------------------------------------------------------------
@@ -361,8 +395,9 @@ def cmd_list(args) -> int:
     if not library:
         say("No playlists found in your YouTube Music library.")
         return EXIT_OK
+    kinds = playlist_kinds(yt, library)
     width = len(str(len(library)))
-    say(f"{'#':>{width}}  {'Songs':>5}  Done  Playlist")
+    say(f"\n{'#':>{width}}  {'Songs':>5}  Done  Playlist")
     for n, p in enumerate(library, 1):
         done = "yes " if store.get_conversion(p.id) else "    "
         count = "" if p.count is None else str(p.count)
@@ -371,6 +406,10 @@ def cmd_list(args) -> int:
             note = "  (needs --include-liked with --all)"
         elif p.id == EPISODES_FOR_LATER:
             note = "  (podcasts - never converted)"
+        elif kinds.get(p.id) == "video":
+            note = "  (videos, not music - left out of --all)"
+        elif kinds.get(p.id) == "unreadable":
+            note = "  (YouTube won't return this playlist)"
         say(f"{n:>{width}}  {count:>5}  {done}  {p.title}{note}")
     say("\nConvert one:  ytm2spotify convert \"<name>\"    All:  ytm2spotify convert --all")
     return EXIT_OK
@@ -404,6 +443,8 @@ def cmd_convert(args) -> int:
         )
     if args.playlist and args.all:
         raise UserError("Give a playlist or --all, not both.")
+    if args.playlist and (args.exclude or args.include_videos):
+        raise UserError("--exclude and --include-videos only apply with --all.")
     if args.liked_to_library and not (args.include_liked or (args.playlist or "")):
         raise UserError("--liked-to-library only applies to Liked Music (use --include-liked).")
 
@@ -417,8 +458,21 @@ def cmd_convert(args) -> int:
     if args.playlist:
         selected = [resolve_playlist(args.playlist, library)]
     else:
-        candidates = [p for p in library if p.id != EPISODES_FOR_LATER
+        skip = excluded_ids(args.exclude or [], library)
+        candidates = [p for p in library if p.id != EPISODES_FOR_LATER and p.id not in skip
                       and (args.include_liked or p.id != LIKED_MUSIC)]
+        kinds = playlist_kinds(yt, candidates)
+        unreadable = [p for p in candidates if kinds.get(p.id) == "unreadable"]
+        videos = [p for p in candidates if kinds.get(p.id) == "video"]
+        if unreadable:
+            say(f"Leaving out {len(unreadable)} playlist(s) YouTube won't return: "
+                + ", ".join(p.title for p in unreadable))
+        if videos and not args.include_videos:
+            say(f"Leaving out {len(videos)} playlist(s) of videos rather than music: "
+                + ", ".join(p.title for p in videos)
+                + ". Add --include-videos to include them.")
+        candidates = [p for p in candidates if p not in unreadable
+                      and (args.include_videos or p not in videos)]
         if not candidates:
             say("No playlists to convert.")
             return EXIT_OK
@@ -716,6 +770,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="with --all: include Liked Music")
     p.add_argument("--liked-to-library", action="store_true",
                    help="put Liked Music into Spotify Liked Songs, not a playlist")
+    p.add_argument("--exclude", action="append", metavar="NAME",
+                   help="with --all, leave out this playlist (repeat for more)")
+    p.add_argument("--include-videos", action="store_true",
+                   help="with --all, include playlists that are mostly ordinary videos")
     p.add_argument("--dry-run", action="store_true",
                    help="match songs and report, but change nothing on Spotify")
     p.add_argument("--fresh", action="store_true",

@@ -183,6 +183,11 @@ EXAMPLES
   ytm2spotify convert --all --yes --include-liked
       Convert everything, including Liked Music, without asking.
 
+  ytm2spotify convert --all --yes --exclude "Karaoke" --exclude "Work"
+      Convert everything except those two. Playlists that are mostly
+      ordinary videos rather than music are left out unless you add
+      --include-videos.
+
   ytm2spotify convert --all --yes --include-liked --liked-to-library
       As above, but put Liked Music into Spotify's Liked Songs.
 

@@ -47,6 +47,25 @@ class YTTrack:
         return self.video_type == OFFICIAL_AUDIO or bool(self.album)
 
 
+VIDEO_PLAYLIST_SHARE = 0.6   # this share of plain videos makes a "video" playlist
+
+
+def is_plain_video(track: YTTrack) -> bool:
+    """An ordinary YouTube video (talk, tutorial, vlog) rather than music.
+
+    YouTube Music tags songs, music videos and music uploads with a music
+    video type; ordinary videos come back with none and no album.
+    """
+    return track.video_type is None and not track.album
+
+
+def is_video_playlist(tracks: list[YTTrack]) -> bool:
+    if not tracks:
+        return False
+    plain = sum(1 for t in tracks if is_plain_video(t))
+    return plain / len(tracks) >= VIDEO_PLAYLIST_SHARE
+
+
 def _to_int(value) -> int | None:
     if value is None:
         return None
@@ -137,6 +156,7 @@ def track_from_ytm(item: dict) -> YTTrack | None:
 
 class YouTubeMusic:
     def __init__(self, auth_path: Path, cfg: dict, client=None):
+        self._cache: dict[str, tuple[YTPlaylist, list[YTTrack]]] = {}
         if client is not None:
             self.api = client
             return
@@ -169,8 +189,11 @@ class YouTubeMusic:
         return out
 
     def playlist(self, playlist_id: str) -> tuple[YTPlaylist, list[YTTrack]]:
+        if playlist_id in self._cache:
+            return self._cache[playlist_id]
         data = self.api.get_playlist(playlist_id, limit=None)
         tracks = [t for t in (track_from_ytm(i) for i in data.get("tracks") or []) if t]
         info = YTPlaylist(id=playlist_id, title=data.get("title") or playlist_id,
                           count=len(tracks))
+        self._cache[playlist_id] = (info, tracks)
         return info, tracks

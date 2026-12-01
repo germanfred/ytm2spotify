@@ -110,7 +110,7 @@ ytm2spotify report                              # songs that need your attention
 ytm2spotify report --csv ~/Desktop/report.csv   # the same, as a spreadsheet
 ```
 
-A partial playlist name works if it's unique. A `music.youtube.com` link works even for public playlists you don't own.
+`list` marks playlists that are mostly ordinary YouTube videos (talks, tutorials and so on) rather than music. `convert --all` leaves those out unless you add `--include-videos`, but you can still convert one by naming it. A partial playlist name works if it's unique. A `music.youtube.com` link works even for public playlists you don't own.
 
 ### Useful `convert` options
 
@@ -120,6 +120,8 @@ A partial playlist name works if it's unique. A `music.youtube.com` link works e
 | `--all` | Choose from all your playlists |
 | `-y`, `--yes` | Don't ask, just convert |
 | `--include-liked` | Include your Liked Music |
+| `--exclude NAME` | With `--all`, leave out a playlist (repeat for more) |
+| `--include-videos` | With `--all`, include playlists that are mostly ordinary videos |
 | `--liked-to-library` | Put Liked Music into Spotify's Liked Songs instead of a playlist |
 | `--prefix "YT: "` | Text to put before each new Spotify playlist name |
 | `--public` | Make new playlists public (they're private by default) |
