@@ -108,6 +108,7 @@ ytm2spotify convert --all                       # pick from a numbered list
 ytm2spotify convert --all --yes --include-liked # everything, including Liked Music
 ytm2spotify report                              # songs that need your attention
 ytm2spotify report --csv ~/Desktop/report.csv   # the same, as a spreadsheet
+ytm2spotify review                              # approve best guesses one by one
 ```
 
 `list` marks playlists that are mostly ordinary YouTube videos (talks, tutorials and so on) rather than music. `convert --all` leaves those out unless you add `--include-videos`, but you can still convert one by naming it. A partial playlist name works if it's unique. A `music.youtube.com` link works even for public playlists you don't own.

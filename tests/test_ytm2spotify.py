@@ -726,3 +726,30 @@ def test_rematch_all_rematches_and_rebuilds(env, capsys):
     assert list(env.sp.playlists) == ["sp1"]          # same playlist, rebuilt
     assert env.sp.playlists["sp1"] == first
     assert "Rebuilding" in capsys.readouterr().out
+
+
+def test_review_adds_approved_guess_in_place(env, monkeypatch, capsys):
+    env.yt.data["PLgym0000000000"][1].insert(
+        1, YTTrack("y8", "Ghost Act - Wonderwall (Cover)", ["Ghost Act"], "", 240, "MUSIC_VIDEO_TYPE_UGC"))
+    cli.main(["convert", "Gym"])
+    assert "spotify:track:wonderwall" not in env.sp.playlists["sp1"]
+    monkeypatch.setattr("builtins.input", lambda prompt="": "y")
+    assert cli.main(["review"]) == 0
+    assert env.sp.playlists["sp1"][1] == "spotify:track:wonderwall"     # original position
+    assert "Updated" in capsys.readouterr().out
+    cli.main(["review"])
+    assert "No best guesses" in capsys.readouterr().out
+
+
+def test_review_no_is_remembered(env, monkeypatch, capsys):
+    env.yt.data["PLgym0000000000"][1].append(
+        YTTrack("y8", "Ghost Act - Wonderwall (Cover)", ["Ghost Act"], "", 240, "MUSIC_VIDEO_TYPE_UGC"))
+    cli.main(["convert", "Gym"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": "n")
+    cli.main(["review"])
+    assert "spotify:track:wonderwall" not in env.sp.playlists["sp1"]
+    cli.main(["convert", "Gym", "--accept-best-guess", "--fresh"])
+    assert "spotify:track:wonderwall" not in env.sp.playlists["sp1"]
+    capsys.readouterr()
+    cli.main(["review"])
+    assert "No best guesses" in capsys.readouterr().out

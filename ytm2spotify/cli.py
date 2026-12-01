@@ -527,10 +527,13 @@ def cmd_convert(args) -> int:
             todo = []
             for t in tracks:
                 cached = store.get_match(t.video_id)
-                if (cached is None or (retry and cached.status == "unmatched")
+                # Songs you turned down in review are only retried when asked explicitly
+                declined = (cached is not None and cached.method == "reviewed"
+                            and not args.retry_unmatched)
+                if (cached is None or (retry and cached.status == "unmatched" and not declined)
                         or (args.rematch_all and t.video_id not in rematched)
                         or (args.accept_best_guess and cached.status == "unmatched"
-                            and not cached.spotify_uri)):
+                            and not cached.spotify_uri and cached.method != "reviewed")):
                     todo.append(t)
             # A song can appear twice in one playlist; only match it once
             todo = list({t.video_id: t for t in todo}.values())
@@ -731,6 +734,101 @@ def cmd_report(args) -> int:
     return EXIT_OK
 
 
+def _playlist_uris(matches) -> list[str]:
+    uris: list[str] = []
+    for m in matches:
+        if m.status == "matched" and m.spotify_uri and m.spotify_uri not in uris:
+            uris.append(m.spotify_uri)
+    return uris
+
+
+def cmd_review(args) -> int:
+    """Step through misses that have a best guess, and add the ones you approve."""
+    from dataclasses import replace
+
+    store = open_store()
+    convs = store.all_conversions()
+    if args.playlist:
+        wanted = args.playlist.lower()
+        convs = [c for c in convs if c.yt_playlist_id == (parse_playlist_ref(args.playlist) or "")
+                 or wanted in c.yt_title.lower()]
+        if not convs:
+            raise UserError(f'No converted playlist matching "{args.playlist}". '
+                            "See: ytm2spotify status")
+    if not convs:
+        say("Nothing converted yet. Try: ytm2spotify convert --all")
+        return EXIT_OK
+
+    queue, no_guess = [], 0
+    seen: set[str] = set()
+    for conv in convs:
+        for m in store.playlist_matches(conv.yt_playlist_id):
+            if m.status != "unmatched" or m.video_id in seen:
+                continue
+            seen.add(m.video_id)
+            if m.spotify_uri:
+                queue.append(m)
+            elif m.method != "reviewed":
+                no_guess += 1
+    if not queue:
+        say("No best guesses waiting for review.")
+        if no_guess:
+            say(f"{no_guess} miss(es) have no saved guess. To look for one, run: "
+                "ytm2spotify convert \"Playlist name\" --retry-unmatched")
+        return EXIT_OK
+
+    say(f"{len(queue)} song(s) didn't match, but have a best guess.")
+    say("For each one: y = add it, n = no (don't ask again), s = skip for now, q = stop.\n")
+    accepted = 0
+    for n, m in enumerate(queue, 1):
+        say(f"[{n}/{len(queue)}] YouTube:  {display_name(m.yt_artist, m.yt_title)}")
+        say(f"        Spotify:  {m.sp_artist} - {m.sp_name}")
+        if m.note:
+            say(f"        Why not:  {m.note}")
+        answer = ""
+        while answer not in ("y", "n", "s", "q"):
+            answer = ask("        Add it? (y/n/s/q)").lower()[:1]
+        say()
+        if answer == "q":
+            break
+        if answer == "y":
+            store.save_match(replace(m, status="matched", method="manual", confidence=1.0,
+                                     note="Approved in review"))
+            accepted += 1
+        elif answer == "n":
+            store.save_match(replace(m, method="reviewed", spotify_uri=None, sp_name=None,
+                                     sp_artist=None,
+                                     note=(m.note or "") + " - you turned down the best guess"))
+
+    if not accepted:
+        say("Nothing added.")
+        return EXIT_OK
+    say(f"Approved {accepted} song(s). Updating Spotify...")
+
+    spotify = get_spotify(config.load())
+    owned = spotify.my_playlist_ids()
+    for conv in convs:
+        uris = _playlist_uris(store.playlist_matches(conv.yt_playlist_id))
+        already = store.added_uris(conv.yt_playlist_id)
+        if not [u for u in uris if u not in already]:
+            continue
+        if conv.target == "library":
+            new = [u for u in uris if u not in already]
+            spotify.save_to_library(new, on_batch=lambda b, p=conv.yt_playlist_id: store.mark_added(p, b))
+        elif conv.spotify_id in owned:
+            # Rebuild so the new songs land in their original positions
+            store.clear_added(conv.yt_playlist_id)
+            spotify.replace_playlist(conv.spotify_id, uris,
+                                     on_batch=lambda b, p=conv.yt_playlist_id: store.mark_added(p, b))
+        else:
+            say(f'  The Spotify copy of "{conv.yt_title}" has gone. Run: '
+                f'ytm2spotify convert "{conv.yt_title}"')
+            continue
+        store.touch_conversion(conv.yt_playlist_id)
+        say(f'  Updated "{conv.yt_title}".')
+    return EXIT_OK
+
+
 # Argument parsing --------------------------------------------------------
 
 class _Formatter(argparse.RawDescriptionHelpFormatter):
@@ -839,6 +937,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_report)
 
     p = sub.add_parser(
+        "review", formatter_class=_Formatter,
+        help="go through songs that didn't match and approve best guesses",
+        description="Step through songs that didn't match but have a best guess on Spotify.\n"
+                    "Approved songs are added to the Spotify copy in their original place.",
+        epilog="examples:\n  ytm2spotify review\n  ytm2spotify review \"Sunday Drive\"",
+    )
+    p.add_argument("playlist", nargs="?", help="limit to one converted playlist")
+    p.set_defaults(func=cmd_review)
+
+    p = sub.add_parser(
         "status", formatter_class=_Formatter,
         help="show what's set up and what's been converted",
         description="Show which accounts are connected, cache totals and converted playlists.",
@@ -849,7 +957,7 @@ def build_parser() -> argparse.ArgumentParser:
         "help", formatter_class=_Formatter,
         help="show help on a command or topic",
         description="Show help. Topics: setup, matching, limits, files, examples.\n"
-                    "Commands: setup, list, convert, report, status.",
+                    "Commands: setup, list, convert, report, review, status.",
     )
     p.add_argument("topic", nargs="?", help="command or topic name")
     p.set_defaults(func=None)

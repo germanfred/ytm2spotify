@@ -13,12 +13,14 @@ QUICK START
   3. ytm2spotify convert "Road Trip" convert one playlist (name, URL or ID)
      ytm2spotify convert --all       convert all of them (you pick from a list first)
   4. ytm2spotify report              see which songs need your attention
+  5. ytm2spotify review              approve best guesses for songs that missed
 
 COMMANDS
   setup     Connect your accounts (run once; re-run any part to fix a login)
   list      Show your YouTube Music playlists and which are already converted
   convert   Convert one playlist, or all of them with --all
   report    Show unmatched songs and AI decisions for converted playlists
+  review    Go through misses one by one and approve best guesses
   status    Show what's set up, plus cache and conversion totals
   help      This help, or help on a command or topic
 
