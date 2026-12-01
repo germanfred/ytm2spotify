@@ -83,6 +83,16 @@ def similarity(a: str, b: str) -> float:
     return ratio
 
 
+FEATURING_BRACKET = re.compile(r"\s*[\(\[]\s*(feat|ft|featuring|with)\b[^\)\]]*[\)\]]", re.I)
+FEATURING_TAIL = re.compile(r"\s+(feat|ft|featuring)\b\.?\s.*$", re.I)
+
+
+def search_title(text: str) -> str:
+    """Drop "(feat. X)", "[with X]" and trailing "ft. X" for searching Spotify."""
+    short = FEATURING_TAIL.sub("", FEATURING_BRACKET.sub("", text or ""))
+    return re.sub(r"\s+", " ", short).strip() or (text or "").strip()
+
+
 def clean_channel(name: str) -> str:
     return CHANNEL_SUFFIX.sub("", name or "").strip()
 
@@ -173,21 +183,27 @@ class Matcher:
 
     def candidates(self, clean: CleanTitle, yt: YTTrack) -> list[Scored]:
         title = clean.title.replace('"', "")
-        artist = (clean.artist.split(",")[0] if clean.artist else "").replace('"', "")
-        queries = []
+        short = search_title(title)
+        artist = search_title((clean.artist or "").split(",")[0]).replace('"', "")
+        # Most specific first. Spotify's track: filter needs the exact name, and
+        # Spotify rarely puts "(feat. ...)" in it, so also try without that.
+        queries: list[str] = []
         if artist:
             queries.append(f'track:"{title}" artist:"{artist}"')
-            queries.append(f"{artist} {title}")
+            queries.append(f'track:"{short}" artist:"{artist}"')
+            queries.append(f"{artist} {short}")
         else:
-            queries.append(title)
-        seen: dict[str, SpotifyTrack] = {}
-        for q in queries:
+            queries.append(short)
+        queries.append(f"{artist} {title}".strip())
+        seen: dict[str, Scored] = {}
+        for q in dict.fromkeys(queries):          # drop duplicates, keep order
             for t in self.spotify.search_tracks(q):
-                seen.setdefault(t.uri, t)
-            if len(seen) >= 8:
+                if t.uri not in seen:
+                    seen[t.uri] = Scored(t, score(clean, yt, t))
+            # Stop once there's a clear winner; junk results alone aren't enough
+            if seen and max(x.score for x in seen.values()) >= AUTO_ACCEPT:
                 break
-        scored = [Scored(t, score(clean, yt, t)) for t in seen.values()]
-        return sorted(scored, key=lambda s: s.score, reverse=True)
+        return sorted(seen.values(), key=lambda x: x.score, reverse=True)
 
     # Step 3 ------------------------------------------------------------
 

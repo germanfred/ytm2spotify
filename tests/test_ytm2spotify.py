@@ -513,3 +513,46 @@ def test_parse_headers_chrome_with_colons():
     from ytm2spotify.youtube import parse_headers
     h = parse_headers(":method:\nPOST\ncookie:\nSID=fake\nx-goog-authuser:\n1\n")
     assert h == {"cookie": "SID=fake", "x-goog-authuser": "1"}
+
+
+# Featured artists in titles --------------------------------------------------
+
+def test_search_title_drops_featuring():
+    from ytm2spotify.matcher import search_title
+    assert search_title("Pariah (feat. Ninet Tayeb)") == "Pariah"
+    assert search_title("Behind the Veil (feat. Terry Bozzio & Tony Hymas)") == "Behind the Veil"
+    assert search_title("Song [with Someone]") == "Song"
+    assert search_title("Song ft. Someone Else") == "Song"
+    assert search_title("Live Forever (Live)") == "Live Forever (Live)"
+    assert search_title("Without You") == "Without You"
+
+
+class StrictSpotify:
+    """Behaves like real Spotify: track:"..." must match the name exactly, and
+    a loose query that's too long returns ten unrelated songs."""
+
+    def __init__(self):
+        self.queries = []
+        self.real = SpotifyTrack(uri="spotify:track:pariah", name="Pariah",
+                                 artists=["Steven Wilson", "Ninet Tayeb"],
+                                 album="To the Bone", duration_s=283)
+        self.junk = [SpotifyTrack(uri=f"spotify:track:junk{i}", name=f"Other Song {i}",
+                                  artists=[f"Someone {i}"], album="X", duration_s=200)
+                     for i in range(10)]
+
+    def search_tracks(self, query, limit=10):
+        self.queries.append(query)
+        if query.startswith("track:"):
+            return [self.real] if query.startswith('track:"Pariah"') else []
+        return self.junk[:limit]
+
+
+def test_featuring_title_still_matches():
+    sp = StrictSpotify()
+    yt = YTTrack(video_id="v1", title="Pariah (feat. Ninet Tayeb)", artists=["Steven Wilson"],
+                 album="To the Bone", duration_s=283, video_type=OFFICIAL_AUDIO)
+    clean = rules_clean(yt)
+    result = Matcher(sp, None).match(yt, clean)
+    assert result.status == "matched"
+    assert result.spotify_uri == "spotify:track:pariah"
+    assert len(sp.queries) == 2      # stops as soon as there's a clear winner
