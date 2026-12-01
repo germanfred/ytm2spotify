@@ -456,3 +456,60 @@ def test_headers_file_path_with_escaped_spaces(monkeypatch, tmp_path, capsys):
     f.write_text(LONG_HEADERS)
     _tty(monkeypatch, str(f).replace(" ", "\\ "))
     assert cli._read_headers() == LONG_HEADERS
+
+
+CHROME_SEPARATE_LINES = """:authority
+music.youtube.com
+:method
+POST
+:path
+/youtubei/v1/browse?prettyPrint=false
+:scheme
+https
+accept
+*/*
+authorization
+SAPISIDHASH 123_abc
+cookie
+SID=fake; HSID=fake
+x-client-data
+CJa2yQEIo7bJAQ==
+Decoded:
+message ClientVariations {
+  // Active Google-visible variation IDs on this client.
+  repeated int32 variation_id = [3300111, 3300134];
+}
+x-goog-authuser
+3
+"""
+
+FIREFOX_RAW = """POST /youtubei/v1/browse?prettyPrint=false HTTP/2
+Host: music.youtube.com
+Accept: */*
+Authorization: SAPISIDHASH 123_abc
+Cookie: SID=fake; HSID=fake
+X-Goog-AuthUser: 0
+"""
+
+
+def test_parse_headers_chrome_separate_lines():
+    from ytm2spotify.youtube import parse_headers
+    h = parse_headers(CHROME_SEPARATE_LINES)
+    assert h == {"accept": "*/*", "authorization": "SAPISIDHASH 123_abc",
+                 "cookie": "SID=fake; HSID=fake", "x-client-data": "CJa2yQEIo7bJAQ==",
+                 "x-goog-authuser": "3"}
+
+
+def test_parse_headers_name_value_lines():
+    from ytm2spotify.youtube import parse_headers
+    h = parse_headers(FIREFOX_RAW)
+    assert h["cookie"] == "SID=fake; HSID=fake"
+    assert h["x-goog-authuser"] == "0"
+    assert h["host"] == "music.youtube.com"
+    assert not any(k.startswith(("/", ":", "post")) for k in h)
+
+
+def test_parse_headers_chrome_with_colons():
+    from ytm2spotify.youtube import parse_headers
+    h = parse_headers(":method:\nPOST\ncookie:\nSID=fake\nx-goog-authuser:\n1\n")
+    assert h == {"cookie": "SID=fake", "x-goog-authuser": "1"}

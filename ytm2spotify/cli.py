@@ -276,15 +276,18 @@ def setup_youtube() -> None:
         say("\n1. Open https://music.youtube.com in your browser (logged in)")
         say("2. Developer Tools (Cmd+Option+I) > Network tab, filter: browse")
         say("3. Click Library, select a POST 'browse' request, copy its Request Headers\n")
-        headers = _read_headers()
-        if "cookie" not in headers.lower():
+        from .youtube import parse_headers
+
+        parsed = parse_headers(_read_headers())
+        if "cookie" not in parsed:
             raise UserError(
                 "Those headers don't include a cookie, so they won't log you in. "
                 "Make sure you copied the Request Headers of a 'browse' request, "
                 "then run: ytm2spotify setup youtube"
             )
         try:
-            ytmusicapi.setup(filepath=str(path), headers_raw=headers)
+            ytmusicapi.setup(filepath=str(path),
+                             headers_raw="\n".join(f"{k}: {v}" for k, v in parsed.items()))
         except Exception as exc:  # noqa: BLE001
             raise UserError(f"Couldn't use those headers: {exc}") from exc
         cfg["ytm_auth_type"] = "browser"

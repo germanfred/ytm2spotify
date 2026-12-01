@@ -54,6 +54,47 @@ def _to_int(value) -> int | None:
     return int(digits) if digits else None
 
 
+_HEADER_LINE = re.compile(r"^(:?[A-Za-z0-9-]+):[ \t]+(.*)$")
+_HEADER_NAME = re.compile(r"^:?[A-Za-z0-9-]+:?$")
+
+
+def parse_headers(text: str) -> dict[str, str]:
+    """Turn request headers copied from a browser into a {name: value} dict.
+
+    Copes with the "name: value" layout (Firefox, Chrome's raw view) and with
+    Chrome's default layout, which puts each name and value on separate
+    lines. HTTP/2 pseudo-headers (":authority" and so on), the request line
+    and Chrome's multi-line "Decoded:" block are dropped. ytmusicapi's own
+    parser mistakes some of these for headers, which breaks every request.
+    """
+    headers: dict[str, str] = {}
+    pending: str | None = None
+    in_decoded = False
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if in_decoded:
+            in_decoded = line != "}"
+            continue
+        if line.lower() in ("decoded:", "decoded"):
+            in_decoded, pending = True, None
+            continue
+        if pending is not None:
+            if not pending.startswith(":"):
+                headers[pending.lower()] = line
+            pending = None
+            continue
+        match = _HEADER_LINE.match(line)
+        if match:
+            name, value = match.groups()
+            if not name.startswith(":"):
+                headers[name.lower()] = value.strip()
+        elif _HEADER_NAME.match(line):
+            pending = line.rstrip(":") if line != ":" else None
+    return headers
+
+
 def parse_playlist_ref(ref: str) -> str | None:
     """Pull a playlist ID out of a URL or a bare ID. Returns None for plain names."""
     ref = ref.strip()

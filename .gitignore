@@ -19,6 +19,7 @@ spotify_token.json
 ytmusic_auth.json
 browser.json
 oauth.json
+headers*.txt
 *.csv
 
 # Local tool settings
