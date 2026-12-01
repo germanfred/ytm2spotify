@@ -181,6 +181,12 @@ class FakeAnthropic:
                     out.append({"i": item["i"], "artist": "", "title": title,
                                 "version": "other", "is_music": False})
                     continue
+                if "Medley" in title:
+                    out.append({"i": item["i"], "artist": "Various", "title": title,
+                                "version": "original", "is_music": True,
+                                "parts": [{"artist": "Coldplay", "title": "Yellow"},
+                                          {"artist": "The Killers", "title": "Mr. Brightside"}]})
+                    continue
                 artist, _, song = title.partition(" - ")
                 song = song.split(" (")[0].split(" [")[0]
                 out.append({"i": item["i"], "artist": artist, "title": song,
@@ -753,3 +759,33 @@ def test_review_no_is_remembered(env, monkeypatch, capsys):
     capsys.readouterr()
     cli.main(["review"])
     assert "No best guesses" in capsys.readouterr().out
+
+
+
+def test_medley_only_added_after_review(env, monkeypatch, capsys):
+    env.yt.data["PLroad000000000"][1].insert(
+        1, YTTrack("md", "Yellow & Mr. Brightside Medley (Live Session)", ["Fan Channel"], "", 520,
+                   "MUSIC_VIDEO_TYPE_UGC"))
+    cli.main(["convert", "Road Trip", "--accept-best-guess"])
+    assert "spotify:track:mrb" not in env.sp.playlists["sp1"]      # not added automatically
+    capsys.readouterr()
+    monkeypatch.setattr("builtins.input", lambda prompt="": "y")
+    cli.main(["review"])
+    out = capsys.readouterr().out
+    assert "Coldplay - Yellow" in out and "The Killers - Mr. Brightside" in out
+    assert env.sp.playlists["sp1"][:3] == ["spotify:track:yellow", "spotify:track:mrb",
+                                           "spotify:track:wonderwall"]
+    cli.main(["report", "Road Trip"])
+    assert "SPLIT" in capsys.readouterr().out
+
+
+def test_medley_with_a_missing_part_offers_the_found_ones():
+    from ytm2spotify.ai import CleanTitle
+    yt = YTTrack("md", "Medley", ["Fan"], "", 500, "MUSIC_VIDEO_TYPE_UGC")
+    clean = CleanTitle(artist="Coldplay", title="Medley", parts=[
+        CleanTitle(artist="Coldplay", title="Yellow"),
+        CleanTitle(artist="Nobody", title="Song Nobody Has Ever Heard")])
+    result = Matcher(FakeSpotify(), None).match(yt, clean)
+    assert result.status == "unmatched" and result.method == "split"
+    assert result.uris == ["spotify:track:yellow"]
+    assert "not found" in result.note

@@ -104,6 +104,11 @@ HOW MATCHING WORKS
    Without AI (--no-ai or no key), a score of 0.78 or more is accepted
    ("fuzzy") and the rest are left unmatched.
 
+Medleys: when a video is two or more songs one after another and the
+medley isn't on Spotify as one track, the AI names the songs and each is
+looked up separately. They're only added if you approve them in
+`ytm2spotify review`, in the medley's place.
+
 Anything not accepted is listed by `ytm2spotify report`, with the best guess,
 so you can add it by hand in Spotify. Some songs simply aren't on Spotify
 (bootlegs, fan uploads, some live recordings) and no amount of cleverness

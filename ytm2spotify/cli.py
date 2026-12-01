@@ -70,6 +70,13 @@ def display_name(artist: str, title: str) -> str:
     return f"{artist} - {title}"
 
 
+def spotify_label(m) -> str:
+    """What a match points at on Spotify. A split medley already lists every song."""
+    if m.method == "split":
+        return m.sp_name or ""
+    return f"{m.sp_artist} - {m.sp_name}"
+
+
 def fmt_ago(ts: float | None) -> str:
     if not ts:
         return "never"
@@ -547,7 +554,7 @@ def cmd_convert(args) -> int:
                     store.save_match(result)
                     if args.verbose or result.status != "matched":
                         mark = {"matched": "ok", "unmatched": "??", "skipped": "--"}[result.status]
-                        target = (f"{result.sp_artist} - {result.sp_name}"
+                        target = (spotify_label(result)
                                   if result.status == "matched" else (result.note or ""))
                         say(f"  [{i}/{len(todo)}] {mark} {display_name(t.artist, t.title)}  ->  {target}")
                     elif i % 10 == 0 or i == len(todo):
@@ -559,12 +566,15 @@ def cmd_convert(args) -> int:
             uris: list[str] = []
             guessed = 0
             for m in matches:
+                # Medleys split into separate songs are only added after `review`
                 use = m and m.spotify_uri and (
                     m.status == "matched"
-                    or (args.accept_best_guess and m.status == "unmatched"))
-                if use and m.spotify_uri not in uris:
-                    uris.append(m.spotify_uri)
-                    guessed += m.status == "unmatched"
+                    or (args.accept_best_guess and m.status == "unmatched"
+                        and m.method != "split"))
+                if use:
+                    new = [u for u in m.uris if u not in uris]
+                    uris.extend(new)
+                    guessed += bool(new) and m.status == "unmatched"
             stats = {s: sum(1 for m in matches if m and m.status == s)
                      for s in ("matched", "unmatched", "skipped")}
             totals["playlists"] += 1
@@ -693,22 +703,24 @@ def cmd_report(args) -> int:
     for pid, title in conv_ids:
         matches = store.playlist_matches(pid)
         # Songs added as guesses: in the Spotify copy, but not because something matched
-        added = store.added_uris(pid) - {m.spotify_uri for m in matches if m.status == "matched"}
+        added = store.added_uris(pid) - {u for m in matches if m.status == "matched" for u in m.uris}
         shown = [m for m in matches if args.all_tracks or m.status != "matched"
-                 or (m.method or "").startswith("ai")]
+                 or (m.method or "").startswith("ai") or m.method == "split"]
         if not shown:
             continue
         say(f"\n{title}")
         for m in shown:
-            if m.status == "matched":
+            if m.status == "matched" and m.method == "split":
+                tag, detail = "SPLIT", m.note or ""
+            elif m.status == "matched":
                 conf = f"{round((m.confidence or 0) * 100)}%"
                 tag = f"OK  ({m.method}, {conf})"
                 detail = f"{m.sp_artist} - {m.sp_name}"
             elif m.status == "skipped":
                 tag, detail = "SKIP", m.note or ""
-            elif m.spotify_uri and m.spotify_uri in added:
+            elif m.uris and set(m.uris) <= added:
                 tag = "GUESS"
-                detail = f"added as a best guess: {m.sp_artist} - {m.sp_name} ({m.note or ''})"
+                detail = f"added as a best guess: {spotify_label(m)} ({m.note or ''})"
             else:
                 tag, detail = "MISS", m.note or ""
             say(f"  {tag:<20} {display_name(m.yt_artist, m.yt_title)}")
@@ -737,8 +749,8 @@ def cmd_report(args) -> int:
 def _playlist_uris(matches) -> list[str]:
     uris: list[str] = []
     for m in matches:
-        if m.status == "matched" and m.spotify_uri and m.spotify_uri not in uris:
-            uris.append(m.spotify_uri)
+        if m.status == "matched":
+            uris.extend(u for u in m.uris if u not in uris)
     return uris
 
 
@@ -782,8 +794,13 @@ def cmd_review(args) -> int:
     accepted = 0
     for n, m in enumerate(queue, 1):
         say(f"[{n}/{len(queue)}] YouTube:  {display_name(m.yt_artist, m.yt_title)}")
-        say(f"        Spotify:  {m.sp_artist} - {m.sp_name}")
-        if m.note:
+        if m.method == "split":
+            say(f"        Medley:   add these {len(m.uris)} songs instead, in this order?")
+            for name in (m.sp_name or "").split(" + "):
+                say(f"                  {name}")
+        else:
+            say(f"        Spotify:  {spotify_label(m)}")
+        if m.note and m.method != "split":
             say(f"        Why not:  {m.note}")
         answer = ""
         while answer not in ("y", "n", "s", "q"):
@@ -792,8 +809,12 @@ def cmd_review(args) -> int:
         if answer == "q":
             break
         if answer == "y":
-            store.save_match(replace(m, status="matched", method="manual", confidence=1.0,
-                                     note="Approved in review"))
+            if m.method == "split":
+                store.save_match(replace(m, status="matched", confidence=1.0,
+                                         note=f"Medley added as separate songs: {m.sp_name}"))
+            else:
+                store.save_match(replace(m, status="matched", method="manual", confidence=1.0,
+                                         note="Approved in review"))
             accepted += 1
         elif answer == "n":
             store.save_match(replace(m, method="reviewed", spotify_uri=None, sp_name=None,

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
 
 from .ai import AIHelper, CleanTitle
@@ -239,6 +239,14 @@ class Matcher:
             return Match(**base, status="skipped", method="none",
                          note="Not a song (podcast, interview or similar)")
 
+        if clean.parts:
+            # A medley: the medley itself may be on Spotify. If not, find its songs
+            # one by one, but only add them if you approve it in `review`.
+            whole = self.match(yt, replace(clean, parts=[]))
+            if whole.status == "matched":
+                return whole
+            return self._match_parts(yt, clean, base, whole)
+
         found = self.candidates(clean, yt)
         if not found:
             return Match(**base, status="unmatched", method="none", note="No Spotify results")
@@ -284,6 +292,28 @@ class Matcher:
                      note=f"Not confident ({verdict.reason or 'no reason given'}); "
                           f"best guess: {guess.artist} - {guess.name}",
                      **self._guess(guess))
+
+    def _match_parts(self, yt: YTTrack, clean: CleanTitle, base: dict, whole: Match) -> Match:
+        """Find each song of a medley on its own, in order, as a suggestion for review."""
+        found, missing = [], []
+        for part in clean.parts:
+            part_yt = replace(yt, title=part.title, artists=[part.artist], album="",
+                              duration_s=None)     # the video's length is for all of them
+            result = self.match(part_yt, replace(part, parts=[]))
+            if result.status == "matched":
+                found.append(result)
+            else:
+                missing.append(f"{part.artist} - {part.title}")
+        if not found:
+            return whole
+        names = " + ".join(f"{r.sp_artist} - {r.sp_name}" for r in found)
+        note = f"Medley of {len(clean.parts)} songs, not on Spotify as one track. Found separately: {names}"
+        if missing:
+            note += f"; not found: {', '.join(missing)}"
+        return Match(**base, status="unmatched", method="split",
+                     confidence=min(r.confidence or 0 for r in found), note=note,
+                     spotify_uri=" ".join(r.spotify_uri for r in found),
+                     sp_name=names, sp_artist=found[0].sp_artist)
 
     @staticmethod
     def _guess(track: SpotifyTrack) -> dict:

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .config import DEFAULT_MODEL, ESCALATION_MODEL
 
@@ -21,8 +21,9 @@ For each item, work out the real performing artist and the song title.
 - Keep featured artists in the artist field, separated by ", ".
 - Keep genuine parts of the title (e.g. "Pt. 2", "Reprise").
 - version is one of: original, live, remix, acoustic, cover, instrumental, karaoke, demo, sped up, slowed, other. Use "original" unless the title says otherwise. "Remastered" counts as original.
-- is_music is false for podcasts, interviews, trailers, compilations of many songs, or anything that clearly is not a single song.
-Reply with JSON only: a list of objects {"i": <index>, "artist": str, "title": str, "version": str, "is_music": bool}."""
+- If the item is a medley or a video of 2 to 6 separate songs played one after another, add "parts": a list of {"artist": str, "title": str} for each song, in order. Leave "parts" out for a single song.
+- is_music is false for podcasts, interviews, trailers, long compilations or mixes of more than 6 songs, or anything that clearly is not music.
+Reply with JSON only: a list of objects {"i": <index>, "artist": str, "title": str, "version": str, "is_music": bool, "parts": [...] (only for medleys)}."""
 
 JUDGE_SYSTEM = """You decide which Spotify track, if any, is the same recording as a YouTube Music track.
 Same song by the same artist in the same version is a match. Remasters and the single vs album release of the same recording count as matches.
@@ -45,6 +46,7 @@ class CleanTitle:
     title: str
     version: str = "original"
     is_music: bool = True
+    parts: list["CleanTitle"] = field(default_factory=list)   # songs in a medley, in order
 
 
 @dataclass
@@ -134,11 +136,17 @@ class AIHelper:
                 try:
                     idx = int(row["i"])
                     version = str(row.get("version") or "original").lower()
+                    artist = str(row.get("artist") or "").strip()
+                    parts = [CleanTitle(artist=str(p.get("artist") or artist).strip(),
+                                        title=str(p.get("title") or "").strip())
+                             for p in (row.get("parts") or []) if isinstance(p, dict)]
+                    parts = [p for p in parts if p.title][:6]
                     results[idx] = CleanTitle(
-                        artist=str(row.get("artist") or "").strip(),
+                        artist=artist,
                         title=str(row.get("title") or "").strip(),
                         version=version if version in VERSIONS else "other",
                         is_music=bool(row.get("is_music", True)),
+                        parts=parts if len(parts) >= 2 else [],
                     )
                 except (KeyError, TypeError, ValueError):
                     continue

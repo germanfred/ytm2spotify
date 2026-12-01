@@ -60,6 +60,11 @@ class Match:
     sp_artist: str | None = None
     note: str | None = None
 
+    @property
+    def uris(self) -> list[str]:
+        """Spotify tracks for this song: usually one, several for a medley."""
+        return (self.spotify_uri or "").split()
+
 
 @dataclass
 class Conversion:
