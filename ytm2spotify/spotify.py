@@ -302,6 +302,15 @@ class SpotifyClient:
             if on_batch:
                 on_batch(batch)
 
+    def replace_playlist(self, playlist_id: str, uris: list[str],
+                         on_batch: Callable[[list[str]], None] | None = None) -> None:
+        """Swap a playlist's contents for these songs, keeping its name and link."""
+        first, rest = uris[:ADD_BATCH], uris[ADD_BATCH:]
+        self._request("PUT", f"/playlists/{playlist_id}/items", json={"uris": first})
+        if on_batch and first:
+            on_batch(first)
+        self.add_to_playlist(playlist_id, rest, on_batch=on_batch)
+
     def save_to_library(self, uris: list[str],
                         on_batch: Callable[[list[str]], None] | None = None) -> None:
         for i in range(0, len(uris), LIBRARY_BATCH):

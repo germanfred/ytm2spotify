@@ -85,12 +85,37 @@ def similarity(a: str, b: str) -> float:
 
 FEATURING_BRACKET = re.compile(r"\s*[\(\[]\s*(feat|ft|featuring|with)\b[^\)\]]*[\)\]]", re.I)
 FEATURING_TAIL = re.compile(r"\s+(feat|ft|featuring)\b\.?\s.*$", re.I)
+ANY_BRACKET = re.compile(r"\s*[\(\[\{][^\)\]\}]*[\)\]\}]")
+DASH_TAIL = re.compile(r"\s+[-–—]\s+.*$")
+ARTIST_JOIN = re.compile(r"\s*(?:,|;|/|\s&\s|\sx\s|\svs\.?\s|\sand\s|"
+                         r"\s(?:feat|ft|featuring|with)\b\.?\s)\s*", re.I)
+
+
+def _tidy(text: str, fallback: str) -> str:
+    text = re.sub(r"\s+", " ", text).strip(" -|")
+    return text or fallback.strip()
 
 
 def search_title(text: str) -> str:
     """Drop "(feat. X)", "[with X]" and trailing "ft. X" for searching Spotify."""
-    short = FEATURING_TAIL.sub("", FEATURING_BRACKET.sub("", text or ""))
-    return re.sub(r"\s+", " ", short).strip() or (text or "").strip()
+    text = text or ""
+    return _tidy(FEATURING_TAIL.sub("", FEATURING_BRACKET.sub("", text)), text)
+
+
+def base_title(text: str) -> str:
+    """The bare song name: no brackets, no " - 2015 Remaster" style tails.
+
+    Only used to search. Versions (live, remix...) still count when scoring.
+    """
+    text = text or ""
+    return _tidy(DASH_TAIL.sub("", ANY_BRACKET.sub(" ", search_title(text))), text)
+
+
+def artist_names(text: str) -> list[str]:
+    """Split "A feat. B", "A & B", "A x B", "A, B" into names, whole string first."""
+    text = search_title(text or "")
+    parts = [p.strip() for p in ARTIST_JOIN.split(text) if p and p.strip()]
+    return list(dict.fromkeys([text.strip()] + parts)) if text.strip() else []
 
 
 def clean_channel(name: str) -> str:
@@ -133,7 +158,7 @@ def duration_score(a: int | None, b: int | None, video: bool) -> float:
 
 def score(clean: CleanTitle, yt: YTTrack, cand: SpotifyTrack) -> float:
     title_s = similarity(norm_title(clean.title), norm_title(cand.name))
-    yt_artists = [norm(a) for a in re.split(r",|&| and | x ", clean.artist or "") if norm(a)]
+    yt_artists = [norm(a) for a in artist_names(clean.artist) if norm(a)]
     sp_artists = [norm(a) for a in cand.artists if norm(a)]
     if yt_artists and sp_artists:
         artist_s = max(similarity(x, y) for x in yt_artists for y in sp_artists)
@@ -183,18 +208,19 @@ class Matcher:
 
     def candidates(self, clean: CleanTitle, yt: YTTrack) -> list[Scored]:
         title = clean.title.replace('"', "")
-        short = search_title(title)
-        artist = search_title((clean.artist or "").split(",")[0]).replace('"', "")
-        # Most specific first. Spotify's track: filter needs the exact name, and
-        # Spotify rarely puts "(feat. ...)" in it, so also try without that.
+        titles = list(dict.fromkeys([title, search_title(title), base_title(title)]))
+        artists = [a.replace('"', "") for a in artist_names(clean.artist)][:2]
+        # Most specific first. Spotify's track: filter needs the words of the
+        # name, and Spotify's names rarely carry "(feat. ...)", "[HD]" or
+        # "- 2015 Remaster" the way YouTube's do, so fall back to the bare title.
         queries: list[str] = []
-        if artist:
-            queries.append(f'track:"{title}" artist:"{artist}"')
-            queries.append(f'track:"{short}" artist:"{artist}"')
-            queries.append(f"{artist} {short}")
+        for artist in artists:
+            queries += [f'track:"{t}" artist:"{artist}"' for t in titles]
+        if artists:
+            queries.append(f"{artists[-1]} {titles[-1]}")
+            queries.append(f"{artists[0]} {title}")
         else:
-            queries.append(short)
-        queries.append(f"{artist} {title}".strip())
+            queries += titles
         seen: dict[str, Scored] = {}
         for q in dict.fromkeys(queries):          # drop duplicates, keep order
             for t in self.spotify.search_tracks(q):

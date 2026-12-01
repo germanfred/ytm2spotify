@@ -140,6 +140,10 @@ class FakeSpotify:
             if on_batch:
                 on_batch(batch)
 
+    def replace_playlist(self, pid, uris, on_batch=None):
+        self.playlists[pid] = []
+        self.add_to_playlist(pid, uris, on_batch=on_batch)
+
     def save_to_library(self, uris, on_batch=None):
         self.library.extend(uris)
         if on_batch:
@@ -411,6 +415,17 @@ def test_spotify_uses_new_endpoints(tmp_path):
     assert [len(b) for b in batches] == [100, 100, 50]
 
 
+
+def test_spotify_replace_playlist(tmp_path):
+    client, session, _ = _client(tmp_path, [FakeResponse(200, {"snapshot_id": "s"})] * 3)
+    batches = []
+    client.replace_playlist("pl1", [f"spotify:track:{i}" for i in range(150)], on_batch=batches.append)
+    methods = [c[0] for c in session.calls]
+    urls = [c[1] for c in session.calls]
+    assert methods == ["PUT", "POST"]
+    assert all(u.endswith("/playlists/pl1/items") for u in urls)
+    assert [len(b) for b in batches] == [100, 50]
+
 def test_store_roundtrip(tmp_path):
     from ytm2spotify.store import Match
     s = Store(tmp_path / "db.sqlite")
@@ -556,3 +571,53 @@ def test_featuring_title_still_matches():
     assert result.status == "matched"
     assert result.spotify_uri == "spotify:track:pariah"
     assert len(sp.queries) == 2      # stops as soon as there's a clear winner
+
+
+def test_search_helpers_strip_extras():
+    from ytm2spotify.matcher import artist_names, base_title
+    assert base_title("Here Comes the Sun - Remastered 2019") == "Here Comes the Sun"
+    assert base_title("Yellow (Official Video) [HD]") == "Yellow"
+    assert base_title("Wish You Were Here (Live at Wembley) (feat. X)") == "Wish You Were Here"
+    assert artist_names("Steven Wilson feat. Ninet Tayeb") == ["Steven Wilson"]
+    assert artist_names("Calvin Harris x Dua Lipa") == ["Calvin Harris x Dua Lipa", "Calvin Harris", "Dua Lipa"]
+    assert artist_names("Simon & Garfunkel")[0] == "Simon & Garfunkel"
+    assert artist_names("") == []
+
+
+def test_rerun_hints_at_misses_and_fresh_retries_them(env, capsys):
+    env.yt.data["PLroad000000000"][1].append(
+        YTTrack("y8", "Ghost Act - Wonderwall (Cover)", ["Ghost Act"], "", 240, "MUSIC_VIDEO_TYPE_UGC"))
+    cli.main(["convert", "Road Trip"])
+    capsys.readouterr()
+    cli.main(["convert", "Road Trip"])
+    assert "--retry-unmatched" in capsys.readouterr().out
+    env.ai_client.models_used.clear()
+    cli.main(["convert", "Road Trip", "--fresh"])
+    out = capsys.readouterr().out
+    assert env.ai_client.models_used          # the miss was looked at again
+    assert "--retry-unmatched" not in out
+
+
+def test_fresh_rebuilds_same_playlist_in_order(env, capsys):
+    cli.main(["convert", "Road Trip"])
+    first = list(env.sp.playlists["sp1"])
+    env.sp.playlists["sp1"].reverse()                       # scramble the Spotify copy
+    cli.main(["convert", "Road Trip", "--fresh"])
+    assert list(env.sp.playlists) == ["sp1"]               # no duplicate playlist
+    assert env.sp.playlists["sp1"] == first                # original order restored
+    assert "Rebuilding" in capsys.readouterr().out
+    cli.main(["convert", "Road Trip"])
+    assert env.sp.playlists["sp1"] == first                # nothing added twice afterwards
+
+
+def test_recreated_playlist_gets_every_song_on_later_runs(env):
+    cli.main(["convert", "Road Trip"])
+    full = list(env.sp.playlists["sp1"])
+    del env.sp.playlists["sp1"]                              # user deletes the copy
+    env.sp.playlists["gone"] = []                            # so the new id differs
+    cli.main(["convert", "Road Trip"])
+    new_id = [p for p in env.sp.playlists if p != "gone"][0]
+    assert env.sp.playlists[new_id] == full
+    env.sp.playlists[new_id].clear()
+    cli.main(["convert", "Road Trip", "--fresh"])
+    assert env.sp.playlists[new_id] == full

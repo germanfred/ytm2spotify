@@ -440,6 +440,8 @@ def cmd_convert(args) -> int:
     if args.dry_run:
         say("Dry run: matching only, nothing will be changed on Spotify.")
 
+    # A fresh copy is a good moment to have another go at earlier misses
+    retry = args.retry_unmatched or args.fresh
     matcher = Matcher(spotify, ai, escalate=args.escalate)
     owned_ids: set[str] | None = None
     totals = {"playlists": 0, "songs": 0, "matched": 0, "unmatched": 0, "skipped": 0,
@@ -464,7 +466,7 @@ def cmd_convert(args) -> int:
             todo = []
             for t in tracks:
                 cached = store.get_match(t.video_id)
-                if cached is None or (args.retry_unmatched and cached.status == "unmatched"):
+                if cached is None or (retry and cached.status == "unmatched"):
                     todo.append(t)
             # A song can appear twice in one playlist; only match it once
             todo = list({t.video_id: t for t in todo}.values())
@@ -498,13 +500,19 @@ def cmd_convert(args) -> int:
                 totals[k] += v
             say(f"  Result: {stats['matched']} matched, {stats['unmatched']} need attention, "
                 f"{stats['skipped']} skipped")
+            tried = {t.video_id for t in todo}
+            stale = sum(1 for vid in {t.video_id for t in tracks} - tried
+                        if (m := store.get_match(vid)) and m.status == "unmatched")
+            if stale and not retry:
+                say(f"  {stale} of those didn't match on an earlier run and weren't retried. "
+                    "Add --retry-unmatched to try them again.")
 
             if args.dry_run or not uris:
                 continue
 
             # Write to Spotify
             to_library = pl.id == LIKED_MUSIC and args.liked_to_library
-            existing = None if args.fresh else store.get_conversion(pl.id)
+            existing = store.get_conversion(pl.id)
             if existing and existing.target == "playlist" and not to_library:
                 if owned_ids is None:
                     owned_ids = spotify.my_playlist_ids()
@@ -514,7 +522,15 @@ def cmd_convert(args) -> int:
             if existing and (existing.target == "library") != to_library:
                 existing = None
 
-            if existing:
+            replace = False
+            if existing and args.fresh and existing.target == "playlist":
+                # Rebuild the playlist we made last time, in the original order,
+                # rather than leaving a duplicate behind.
+                target_id, new_uris, replace = existing.spotify_id, uris, True
+                store.clear_added(pl.id)
+                say(f"  Rebuilding the existing Spotify copy with {len(uris)} songs "
+                    "in the original order...")
+            elif existing and not args.fresh:
                 already = store.added_uris(pl.id)
                 new_uris = [u for u in uris if u not in already]
                 if not new_uris:
@@ -534,6 +550,7 @@ def cmd_convert(args) -> int:
                     target_id = spotify.create_playlist(
                         name, "Copied from YouTube Music by ytm2spotify", public=args.public)
                     store.save_conversion(pl.id, title, target_id, "playlist")
+                    store.clear_added(pl.id)          # nothing is in the new playlist yet
                     say(f"  Created Spotify playlist \"{name}\" - adding {len(uris)} songs...")
 
             def record(batch, _pid=pl.id):
@@ -541,6 +558,8 @@ def cmd_convert(args) -> int:
 
             if target_id == "library":
                 spotify.save_to_library(new_uris, on_batch=record)
+            elif replace:
+                spotify.replace_playlist(target_id, new_uris, on_batch=record)
             else:
                 spotify.add_to_playlist(target_id, new_uris, on_batch=record)
             store.touch_conversion(pl.id)
@@ -700,7 +719,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dry-run", action="store_true",
                    help="match songs and report, but change nothing on Spotify")
     p.add_argument("--fresh", action="store_true",
-                   help="make a new Spotify playlist even if converted before")
+                   help="rebuild the Spotify copy in the original order, "
+                        "retrying songs that didn't match")
     p.add_argument("--prefix", default="", metavar="TEXT",
                    help='text before each Spotify playlist name, e.g. "YT: "')
     p.add_argument("--public", action="store_true",

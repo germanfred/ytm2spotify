@@ -135,7 +135,9 @@ Resuming:
 Re-running later:
   Converting a playlist that's already been converted adds only the new
   songs to the existing Spotify playlist. If you deleted that Spotify
-  playlist, a new one is created. Use --fresh to force a brand-new copy.
+  playlist, a new one is created. Use --fresh to rebuild the existing copy
+  (same playlist and link) in the original order; it also retries songs
+  that didn't match before.
   Songs removed from the YouTube playlist are NOT removed from Spotify.
 
 Big libraries:

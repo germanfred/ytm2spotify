@@ -176,6 +176,10 @@ class Store:
         ).fetchall()
         return {r["spotify_uri"] for r in rows}
 
+    def clear_added(self, playlist_id: str) -> None:
+        self.db.execute("DELETE FROM added WHERE yt_playlist_id = ?", (playlist_id,))
+        self.db.commit()
+
     def mark_added(self, playlist_id: str, uris: list[str]) -> None:
         self.db.executemany(
             "INSERT OR IGNORE INTO added VALUES (?,?)",

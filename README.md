@@ -123,7 +123,7 @@ A partial playlist name works if it's unique. A `music.youtube.com` link works e
 | `--liked-to-library` | Put Liked Music into Spotify's Liked Songs instead of a playlist |
 | `--prefix "YT: "` | Text to put before each new Spotify playlist name |
 | `--public` | Make new playlists public (they're private by default) |
-| `--fresh` | Make a brand-new Spotify copy instead of adding to the existing one |
+| `--fresh` | Rebuild the Spotify copy in the original order (same playlist and link), retrying earlier misses |
 | `--escalate` | Ask Claude Sonnet for a second opinion on doubtful calls |
 | `--no-ai` | Use simple matching rules only |
 | `--model NAME` | Choose the Claude model (default `claude-haiku-5-5`) |
